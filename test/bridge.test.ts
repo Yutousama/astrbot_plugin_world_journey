@@ -1,7 +1,86 @@
 import { test } from 'node:test';
+import { writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { companionFromState, composeCompanionReference } from '../adapter/companion-photo.ts';
 import assert from 'node:assert/strict';
 import { DEFAULT_BOT_NAME, RawBridge, normalizeBotName } from '../adapter/bridge.ts';
 import { makeBridge, tempDir, T0 } from './helpers.ts';
+
+test('sidecar 可从本地 Python 拼图助手取回单张 JPEG', async (t) => {
+  const python = process.env.JOURNEY_COLLAGE_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3');
+  if (spawnSync(python, ['-c', 'import PIL'], { windowsHide: true }).status !== 0) {
+    t.skip('未安装 Python 或 Pillow；拼图单测由插件 Python 环境运行');
+    return;
+  }
+  const pythonBefore = process.env.JOURNEY_COLLAGE_PYTHON;
+  const scriptBefore = process.env.JOURNEY_COLLAGE_SCRIPT;
+  process.env.JOURNEY_COLLAGE_PYTHON = python;
+  process.env.JOURNEY_COLLAGE_SCRIPT = join(process.cwd(), 'plugin', 'astrbot_plugin_world_journey', 'collage.py');
+  try {
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const jpeg = Buffer.from(await composeCompanionReference([pixel, pixel], { maxSide: 512, maxBytes: 32_000 }));
+    assert.equal(jpeg.readUInt16BE(0), 0xffd8);
+    assert.equal(jpeg.readUInt16BE(jpeg.length - 2), 0xffd9);
+    assert.ok(jpeg.length <= 32_000);
+  } finally {
+    if (pythonBefore === undefined) delete process.env.JOURNEY_COLLAGE_PYTHON;
+    else process.env.JOURNEY_COLLAGE_PYTHON = pythonBefore;
+    if (scriptBefore === undefined) delete process.env.JOURNEY_COLLAGE_SCRIPT;
+    else process.env.JOURNEY_COLLAGE_SCRIPT = scriptBefore;
+  }
+});
+
+test('只从已会合的结构化记录取在场同伴，同一次同行选图稳定', () => {
+  const pledge = { cityId: 'lanzhou', inviteId: 'trip', acceptedAt: '2026-04-30T00:00:00Z', arrivedAt: '2026-05-01T00:00:00Z', withPet: '旧名单', withPets: ['', '咕噜鱼', '七秒'] };
+  const state = { pledge, pets: { 七秒: { warmth: 300 } } };
+  const chosen = companionFromState(state, 'lanzhou', ['a', 'b', 'c']);
+  assert.equal(chosen?.name, '咕噜鱼');
+  assert.ok(chosen?.reference);
+  assert.deepEqual(companionFromState(state, 'lanzhou', ['c', 'a', 'a', 'b']), chosen);
+  assert.equal(companionFromState(state, 'other', ['a']), undefined);
+  assert.equal(companionFromState({ ...state, pledge: { ...pledge, arrivedAt: null } }, 'lanzhou', ['a']), undefined);
+  assert.equal(companionFromState({ pets: state.pets }, 'lanzhou', ['a']), undefined);
+  assert.deepEqual(companionFromState({ pledge: { ...pledge, withPets: undefined } }, 'lanzhou', []), { name: '旧名单' });
+});
+
+test('LLM 拍照单独提供取景字段和同行上下文，其余调用保留原参数', async () => {
+  const dir = tempDir();
+  const bridge = makeBridge(dir);
+  await bridge.start();
+  try {
+    const snap = await bridge.snapshot();
+    const cityId = snap.place.id;
+    assert.equal(typeof cityId, 'string');
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ pledge: { cityId, inviteId: 'one', arrivedAt: T0.toISOString(), withPet: '咕噜鱼' } }));
+    const internals = bridge as unknown as {
+      world: { tools(): unknown[] };
+      photoContext: { getStore(): unknown };
+    };
+    const seen: { args: unknown; context: unknown }[] = [];
+    internals.world.tools = () => [{ name: 'journey_photo', parameters: { properties: {} }, description: 'photo', async handler(args: unknown) {
+      await Promise.resolve();
+      seen.push({ args, context: internals.photoContext.getStore() });
+      return { text: 'ok' };
+    } }];
+    assert.ok(Object.hasOwn(bridge.tools()[0]?.parameters.properties as object, 'cast'));
+    const authored = '一张两位角色在旅途中微笑的照片';
+    await Promise.all([
+      bridge.callTool('journey_photo', { __journeyLlmPhoto: true, prompt: authored, describe: '合照' }),
+      bridge.callTool('journey_photo', { __journeyLlmPhoto: true, cast: 'scene' }),
+      bridge.callTool('journey_photo', { describe: '命令补拍' }),
+    ]);
+    assert.ok(seen.some((item) => (item.args as { describe?: string }).describe === '命令补拍' && item.context === undefined));
+    assert.ok(seen.some((item) => (item.context as { cast?: string } | undefined)?.cast === 'scene' && !Object.hasOwn(item.args as object, 'cast')));
+    const duo = seen.find((item) => (item.args as { describe?: string }).describe === '合照');
+    assert.equal((duo?.context as { companion?: { name?: string } })?.companion?.name, '咕噜鱼');
+    assert.ok((duo?.context as { legacyAuthoredPrompt?: string })?.legacyAuthoredPrompt?.startsWith(authored));
+    assert.equal(Object.hasOwn(duo?.args as object, '__journeyLlmPhoto'), false);
+    assert.equal(Object.hasOwn(duo?.args as object, 'prompt'), false);
+  } finally {
+    await bridge.stop();
+  }
+});
 
 test('桥接门面：快照、工具、日记、出发、同步、照片失败原因', async () => {
   const dir = tempDir();

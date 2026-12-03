@@ -5,6 +5,8 @@
  * 更新后只要重启 sidecar，不需要重新打包 adapter。因此这里不再静态 import
  * JourneyWorld，而是在 `start()` 里 `loadRaw()`。
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { PortraitFacts } from './portrait-prompt.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import {
@@ -27,7 +29,8 @@ import {
   resolveImageShape, selfieTimeoutMs,
   type ResolvedShape, type SceneTemplateOptions, type SelfieOptions, type ShapeInput,
 } from './selfie.ts';
-import { buildScenePrompt, type SceneConfigOptions } from './photo-prompt.ts';
+import { buildScenePrompt, loadPhotoHelpers, type SceneConfigOptions } from './photo-prompt.ts';
+import { authoredPhotoText, companionFromState, readCompanionState, record, text, type CompanionPhotoContext } from './companion-photo.ts';
 
 export interface ToolResult {
   readonly text: string;
@@ -147,6 +150,7 @@ export class RawBridge {
    */
   readonly botName: string;
   private readonly opts: RawBridgeOptions;
+  private readonly photoContext = new AsyncLocalStorage<CompanionPhotoContext>();
   private raw: RawModule | null = null;
   private world: JourneyWorldType | null = null;
   private cfg: JourneyConfigSection | null = null;
@@ -288,18 +292,97 @@ export class RawBridge {
   }
 
   tools(): RawToolDecl[] {
-    return this.w().tools();
+    const tools = this.w().tools();
+    if (text(this.cfg?.imageProtocol).toLowerCase() === 'comfyui') return tools;
+    return tools.map((tool) => {
+      if (tool.name !== 'journey_photo') return tool;
+      const properties = record(tool.parameters.properties);
+      return {
+        ...tool,
+        description: `${tool.description} For a requested solo portrait set cast="solo"; for a shot with no characters set cast="scene". Leave cast="auto" for a travel photo with the companion who is actually present. Write the full image prompt consistent with that cast; don't invent companions. Include the character's current mood or requested expression when known, and describe clothing suited to the actual weather rather than preserving the reference outfit.`,
+        parameters: {
+          ...tool.parameters,
+          properties: {
+            prompt: { type: 'string', description: 'Optional full image prompt, at most 300 characters. Match the real place, weather and local light.' },
+            ...properties,
+            cast: { type: 'string', enum: ['auto', 'solo', 'scene'], description: 'auto (default): include the active travel companion when present; solo: only your character; scene: no characters.' },
+          },
+        },
+      };
+    });
   }
 
   async callTool(name: string, args: unknown): Promise<ToolResult> {
-    const tool = this.tools().find((t) => t.name === name);
+    const tool = this.w().tools().find((t) => t.name === name);
     if (!tool) return { text: `没有这个工具：${name}`, isError: true };
     try {
-      const value = await tool.handler?.(args);
-      return normalizeToolResult(value);
+      const input = record(args);
+      if (name !== 'journey_photo' || input.__journeyLlmPhoto !== true) {
+        return normalizeToolResult(await tool.handler?.(args));
+      }
+      const { __journeyLlmPhoto: _origin, cast, prompt, ...upstreamArgs } = input;
+      const nativePrompt = 'prompt' in record(tool.parameters.properties);
+      if (text(this.cfg?.imageProtocol).toLowerCase() === 'comfyui') {
+        return normalizeToolResult(await tool.handler?.(nativePrompt && prompt !== undefined ? { ...upstreamArgs, prompt } : upstreamArgs));
+      }
+      const authored = authoredPhotoText(prompt);
+      const context = await this.makePhotoContext({ ...upstreamArgs, cast }, authored, nativePrompt);
+      const forwarded = nativePrompt && authored ? { ...upstreamArgs, prompt: authored } : upstreamArgs;
+      return normalizeToolResult(await this.photoContext.run(context, () => tool.handler?.(forwarded)));
     } catch (e) {
       return { text: `工具 ${name} 出错：${e instanceof Error ? e.message : String(e)}`, isError: true };
     }
+  }
+
+  private async makePhotoContext(args: Record<string, unknown>, authored: string, nativePrompt: boolean): Promise<CompanionPhotoContext> {
+    const cfg = this.cfg ?? {};
+    const cast = args.view === 'sky' || args.subject === 'sky' || args.cast === 'scene'
+      ? 'scene' : args.cast === 'solo' ? 'solo' : 'auto';
+    // 复用工具决定的实际拍摄地（路上进度和时区都已处理），而不是猜快照文案。
+    const world = this.w() as JourneyWorldType & { photoSceneNow?: () => unknown };
+    const [state, snapshot] = await Promise.all([
+      cast === 'auto' ? readCompanionState(join(this.dataDir, 'state.json')) : null,
+      this.snapshot().catch(() => null),
+    ]);
+    const current = record(world.photoSceneNow?.());
+    const city = record(current.city);
+    const cityId = current.ok === true ? text(city.id) : snapshot?.mode === 'traveling' ? '' : text(snapshot?.place.id);
+    const refs = (Array.isArray(cfg.partnerReference) ? cfg.partnerReference : []).map(text).filter(Boolean).map((ref) => this.resolveReference(ref));
+    const companion = cast === 'auto' ? companionFromState(state, cityId, refs) : undefined;
+    const chinese = !authored ? cfg.imageLang === 'zh' : /[\u4e00-\u9fff]/.test(authored);
+    const date = (text(current.dateKey) || snapshot?.dateKey || '').split('-');
+    const cityName = text(city.name) || text(snapshot?.place.name);
+    const weather = text(snapshot?.weather);
+    const spot = text(current.spot);
+    const hour = typeof current.hour === 'number' ? current.hour : NaN;
+    const sun = cityName && Number.isFinite(hour)
+      ? (await loadPhotoHelpers(this.rawDir).catch(() => null))?.sceneSun?.({
+          city: cityName, cityId, spot, hour, month: Number(date[1]) || 1, day: Number(date[2]) || 1, weather,
+        })
+      : undefined;
+    const light = sun && !sun.whiteNight && ['noon', 'day', 'slant'].includes(sun.phase)
+      ? (chinese ? '白昼自然天光，路灯未亮' : 'natural daytime light, streetlights off') : '';
+    const noText = chinese ? '没有可读文字，没有水印' : 'no readable text or watermarks';
+    const joinPrompt = (parts: string[]) => parts.filter(Boolean).join(chinese ? '。' : '. ');
+    const style = text(cfg.imageStyle);
+    const form = text(args.describe).slice(0, 120);
+    const angle = text(args.focus).slice(0, 40);
+    const buildFallback = async () => joinPrompt([
+      args.view === 'sky' || args.subject === 'sky'
+        ? (chinese ? '抬头拍摄此刻的真实天空' : 'An upward view of the actual sky right now')
+        : (chinese ? '一张旅行插画' : 'A travel illustration'),
+      style.toLowerCase() === 'none' ? '' : style,
+      [cityName, spot, text(snapshot?.clock), weather].filter(Boolean).join(chinese ? '，' : ', '),
+      form, angle, light, noText,
+    ]);
+    return {
+      cast, collage: cfg.partnerReferenceCollage !== false,
+      roleDescription: text(cfg.imageCast) || text(cfg.selfieSubject) || this.botName,
+      ...(authored ? { authoredPrompt: authored } : {}),
+      ...(authored && !nativePrompt ? { legacyAuthoredPrompt: joinPrompt([authored, light, noText]) } : {}),
+      buildFallback,
+      ...(companion ? { companion } : {}),
+    };
   }
 
   async depart(): Promise<BridgeResult> {
@@ -609,8 +692,10 @@ export class RawBridge {
     const sceneMayUseGrok = sceneModels.some(
       (model) => resolveImageShape({ ...sceneShapeInput, model }).shape === 'grok',
     );
-    if (!selfie && !scene && models.length === 0 && !compatActive && !sceneMayUseGrok) return;
+    const llmPhotoEnabled = text(cfg.imageProtocol).toLowerCase() !== 'comfyui';
+    if (!llmPhotoEnabled && !selfie && !scene && models.length === 0 && !compatActive && !sceneMayUseGrok) return;
     const proxy = installPhotoProxy({
+      ...(llmPhotoEnabled ? { photoContext: () => this.photoContext.getStore() } : {}),
       models,
       selfie,
       scene,
@@ -618,6 +703,8 @@ export class RawBridge {
       shape: sceneShapeInput,
       quality: stringOf(cfg.imageQuality).trim(),
       clock: () => this.localClock(),
+      portraitFacts: () => this.portraitFacts(),
+      hasTextCast: () => Boolean(text(this.cfg?.imageCast)),
     }, this.log);
     this.uninstallSelfie = proxy.uninstall;
     this.proxyFetch = proxy.fetch;
@@ -709,6 +796,24 @@ export class RawBridge {
    * 另一个时区，本机中午对她那边可能是深夜。取不到时返回空串，
    * 由 `describeTime()` 退回本机时间，只影响描述词，不影响生图。
    */
+  private async portraitFacts(snapshot?: UiSnapshot): Promise<PortraitFacts> {
+    const snap = snapshot ?? await this.snapshot();
+    const world = this.w() as JourneyWorldType & { photoSceneNow?: () => unknown };
+    const capture = record(world.photoSceneNow?.());
+    const city = record(capture.city);
+    const cityId = text(city.id) || text(snap.place.id);
+    const place = text(city.name) || text(snap.place.name);
+    const sameCity = cityId === text(snap.place.id);
+    const clock = sameCity ? text(snap.clock) : '';
+    const weather = sameCity ? text(snap.weather) : '';
+    const date = (text(capture.dateKey) || snap.dateKey).split('-');
+    const sun = typeof capture.hour === 'number'
+      ? (await loadPhotoHelpers(this.rawDir).catch(() => null))?.sceneSun?.({ city: place, cityId, hour: capture.hour, month: Number(date[1]) || 1, day: Number(date[2]) || 1, weather })
+      : undefined;
+    // feeling 是体感，不是心情；无明确心情字段时由本次提示词给表情线索。
+    return { place, clock, weather, daylit: sun?.daylit, mood: text(snap.mood).slice(0, 100) };
+  }
+
   private async localClock(): Promise<string | null> {
     try {
       const snap = await this.snapshot();
@@ -751,7 +856,7 @@ export class RawBridge {
       const clock = await this.localClock();
       const selfie = this.selfieOptions();
       const image = selfie
-        ? await generateSelfieBytes(prompt, selfie, this.proxyFetch, this.log, clock ?? undefined)
+        ? await generateSelfieBytes(prompt, selfie, this.proxyFetch, this.log, clock ?? undefined, await this.portraitFacts().catch(() => undefined))
         // 自拍关着：出空镜。同一套场景描述 + 空镜模板 + 形状改写，不再要求「必须开自拍」。
         : await generateSceneImageBytes(prompt, {
           api,

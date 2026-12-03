@@ -64,6 +64,8 @@ export interface PhotoSceneLike {
   readonly minimal?: boolean;
   /** 画面里出不出人（上游 `imageCast`）；留空 = 没有人。 */
   readonly cast?: string;
+  readonly month?: number;
+  readonly day?: number;
   readonly onRoad?: boolean;
   readonly mode?: string;
 }
@@ -77,6 +79,7 @@ export interface SceneConfigOptions {
 
 export interface PhotoHelpers {
   readonly photoPrompt: (scene: PhotoSceneLike) => string;
+  readonly sceneSun?: (scene: PhotoSceneLike) => { readonly phase: string; readonly whiteNight: boolean; readonly overcast: boolean; readonly daylit?: boolean };
   readonly spotFromBeat: (what: string) => string;
   /**
    * 城市名/id → 城市 id（上游 `geo/cities.ts` 的 `cityByName`，认名字、认 id、
@@ -117,6 +120,7 @@ async function importPhotoHelpers(root: string): Promise<PhotoHelpers> {
   const cityIdOf = await loadCityIdLookup(root);
   return {
     photoPrompt: photoPrompt as PhotoHelpers['photoPrompt'],
+    ...(typeof mod.sceneSun === 'function' ? { sceneSun: mod.sceneSun as NonNullable<PhotoHelpers['sceneSun']> } : {}),
     spotFromBeat: spotFromBeat as PhotoHelpers['spotFromBeat'],
     ...(cityIdOf ? { cityIdOf } : {}),
   };

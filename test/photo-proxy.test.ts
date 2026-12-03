@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { installPhotoProxy } from '../adapter/selfie.ts';
+import { installPhotoProxy, type PhotoProxyOptions } from '../adapter/selfie.ts';
+import type { CompanionPhotoContext } from '../adapter/companion-photo.ts';
 import { RawBridge } from '../adapter/bridge.ts';
 import { tempDir } from './helpers.ts';
 
@@ -349,4 +350,159 @@ test('RawBridge 从 imageModels 读列表，上游 album.shoot 真的自动降�
     await bridge.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+const PRIMARY = `data:image/png;base64,${PNG_B64}`;
+const PARTNER = 'data:image/jpeg;base64,/9j/2Q==';
+const LEGACY_PROMPT = '成都河边。画面里没有人物。';
+const NEUTRAL_PROMPT = '成都河边，晨光落在石阶上。';
+const COMPILED_PROMPT = '雨后石桥上的倒影，低角度。日间自然光，没有文字和水印。';
+const duoContext: CompanionPhotoContext = {
+  cast: 'auto', companion: { name: '旅伴甲', reference: PARTNER }, collage: false,
+  roleDescription: '蓝色短发，淡棕色眼睛', buildFallback: async () => NEUTRAL_PROMPT,
+};
+const selfieOptions: NonNullable<PhotoProxyOptions['selfie']> = {
+  enabled: true, references: [PRIMARY], api: 'https://selfie.example.com/v1', key: '',
+  model: 'grok-imagine-image', size: '3:4', imageField: 'image_url',
+  subject: '本人', promptTemplate: '旧自拍模板：{scene}',
+};
+
+type PhotoCall = { url: string; form?: FormData; payload?: Record<string, unknown> };
+async function capturePhoto(
+  context: CompanionPhotoContext,
+  overrides: Partial<PhotoProxyOptions> = {},
+  incomingPrompt = LEGACY_PROMPT,
+  respond?: (request: PhotoCall, index: number) => Response | undefined,
+) {
+  const calls: PhotoCall[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const call: PhotoCall = { url: String(input) };
+    if (init?.body instanceof FormData) call.form = init.body;
+    if (typeof init?.body === 'string') call.payload = JSON.parse(init.body);
+    calls.push(call);
+    return respond?.(call, calls.length - 1) ?? (call.url.includes('multimodal-generation')
+      ? Response.json({ output: { choices: [{ message: { content: [{ image: PRIMARY }] } }] } })
+      : Response.json({ data: [{ b64_json: PNG_B64 }] }));
+  };
+  const proxy = installPhotoProxy({
+    models: [], selfie: selfieOptions, photoContext: () => context,
+    scene: { enabled: true, promptTemplate: '旧空镜模板：{scene}' }, ...overrides,
+  }, { info: () => {}, warn: () => {} }, fetchImpl);
+  try {
+    const response = await fetch('https://scene.example.com/v1/images/generations', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: jsonText({ model: 'mock-generation', prompt: incomingPrompt, user: 'upstream-field' }),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json() as { data: Array<{ b64_json: string }> };
+    assert.equal(result.data[0]?.b64_json, PNG_B64);
+    return calls;
+  } finally {
+    proxy.uninstall();
+  }
+}
+
+test('双人照片按 Grok、OpenAI、Qwen 形状传两个按顺序的参考，保留已编译创作提示词', async () => {
+  const context = { ...duoContext, authoredPrompt: '雨后石桥上的倒影，低角度。' };
+  const [grok] = await capturePhoto(context, {}, COMPILED_PROMPT);
+  assert.deepEqual(grok?.payload?.images, [PRIMARY, PARTNER].map((url) => ({ url, type: 'image_url' })));
+  assert.match(String(grok?.payload?.prompt), /^雨后石桥上的倒影，低角度。日间自然光，没有文字和水印。\n.*第一张参考图是本人，第二张是旅伴甲/);
+  assert.equal('image' in grok!.payload!, false);
+  const [openai] = await capturePhoto(context, { selfie: { ...selfieOptions, model: 'gpt-image-1' } }, COMPILED_PROMPT);
+  assert.deepEqual(openai?.form?.getAll('image[]').map((img) => (img as File).type), ['image/png', 'image/jpeg']);
+  assert.equal(openai?.form?.has('image'), false);
+  assert.ok(String(openai?.form?.get('prompt')).startsWith(COMPILED_PROMPT));
+  const [qwen] = await capturePhoto(context, { selfie: { ...selfieOptions, model: 'qwen-image-3.0-pro' } }, COMPILED_PROMPT);
+  const content = (qwen?.payload?.input as { messages: Array<{ content: Array<Record<string, string>> }> }).messages[0]!.content;
+  assert.deepEqual(content.slice(0, 2), [{ image: PRIMARY }, { image: PARTNER }]);
+  assert.ok(content[2]?.text?.startsWith(COMPILED_PROMPT));
+});
+
+test('开启拼图时 Grok 和万相都只收单张 JPEG，万相使用严格压缩档', async () => {
+  const limitsSeen: Array<{ maxSide: number; maxBytes: number }> = [];
+  const composeCompanionReference: NonNullable<PhotoProxyOptions['composeCompanionReference']> = async (images, limits) => {
+    assert.deepEqual(images.map((image) => Buffer.from(image).toString('base64')), [PNG_B64, '/9j/2Q==']);
+    limitsSeen.push(limits);
+    return new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  };
+  const context = { ...duoContext, collage: true };
+  const [grok] = await capturePhoto(context, { composeCompanionReference });
+  assert.deepEqual(grok?.payload?.image, { url: 'data:image/jpeg;base64,/9j/2Q==', type: 'image_url' });
+  assert.equal('images' in grok!.payload!, false);
+  assert.match(String(grok?.payload?.prompt), /本人和旅伴甲两位.*单张参考图包含两种不同的角色外貌/);
+  assert.doesNotMatch(String(grok?.payload?.prompt), /左|右/);
+  const [wan] = await capturePhoto(context, { selfie: { ...selfieOptions, model: 'wan2.7-image' }, composeCompanionReference });
+  const content = (wan?.payload?.input as { messages: Array<{ content: Array<Record<string, string>> }> }).messages[0]!.content;
+  assert.deepEqual(content[0], { image: 'data:image/jpeg;base64,/9j/2Q==' });
+  assert.equal(content.length, 2);
+  assert.deepEqual(limitsSeen, [{ maxSide: 1024, maxBytes: 600_000 }, { maxSide: 512, maxBytes: 32_000 }]);
+});
+
+test('已知单图形状或拼图失败只用主参考；无主图只发生图文本并采用角色设定', async () => {
+  const [relay] = await capturePhoto(duoContext, { selfie: { ...selfieOptions, shape: 'relay' } });
+  assert.equal(relay?.payload?.image_url, PRIMARY);
+  assert.match(String(relay?.payload?.prompt), /另一位代表旅伴甲；两位都使用本人的外貌造型。所给的单张参考图同时作为两位角色/);
+  assert.doesNotMatch(String(relay?.payload?.prompt), /画面里没有人物|旧自拍模板/);
+  assert.match(String(relay?.payload?.prompt), /成都河边，晨光落在石阶上/);
+  assert.match(String(relay?.payload?.prompt), /没有文字、水印、边框/);
+  const [grok] = await capturePhoto({ ...duoContext, collage: true }, {
+    composeCompanionReference: async () => { throw new Error('helper unavailable'); },
+  });
+  assert.deepEqual(grok?.payload?.image, { url: PRIMARY, type: 'image_url' });
+  assert.equal('images' in grok!.payload!, false);
+  const refs = { ...selfieOptions, references: ['data:image/png;base64,bm90IGFuIGltYWdl'] };
+  const [text] = await capturePhoto({ ...duoContext, buildFallback: undefined }, { selfie: refs });
+  assert.equal(text?.url, 'https://scene.example.com/v1/images/generations');
+  assert.match(String(text?.payload?.prompt), /成都河边.*\n.*没有文字.*\n.*旅伴甲.*蓝色短发/s);
+  assert.doesNotMatch(String(text?.payload?.prompt), /人物|参考图|旧空镜模板/);
+  assert.equal(text?.payload?.user, 'upstream-field');
+});
+
+test('仅明确拒绝双图时在模型链内额外重试一次，普通错误直接换模型', async () => {
+  const models = ['grok-imagine-a', 'grok-imagine-b', 'grok-imagine-c', 'gpt-image-1'];
+  const got = await capturePhoto(duoContext, { selfie: { ...selfieOptions, model: models } }, LEGACY_PROMPT,
+    (req) => {
+      if (req.payload?.model === models[0]) return Response.json({ error: { message: 'temporary capacity' } }, { status: 500 });
+      if (req.payload?.model === models[1] && req.payload.images || req.payload?.model === models[2]) {
+        return Response.json({ error: { message: 'Only one input image is supported' } }, { status: 400 });
+      }
+      if (req.payload?.model === models[1]) return Response.json({ error: { message: 'temporary capacity' } }, { status: 500 });
+      return undefined;
+    });
+  assert.deepEqual(got.map(({ payload, form }) => [payload?.model ?? form?.get('model'), Boolean(payload?.images ?? form?.has('image[]'))]), [
+    [models[0], true], [models[1], true], [models[1], false], [models[2], true], [models[3], true],
+  ]);
+});
+
+test('单双人都解除旧衣服约束，保留明确表情，按当地夜间预报给穿衣建议', async () => {
+  const prompt = '桥边露出惊讶的表情。保持五官和服装不变。';
+  const portraitFacts = async () => ({ place: '苏州', clock: '21:30', weather: '白天 22℃ / 夜里 4℃', daylit: false });
+  const [duo] = await capturePhoto({ ...duoContext, authoredPrompt: prompt }, { portraitFacts }, prompt);
+  const [solo] = await capturePhoto({ ...duoContext, companion: undefined }, {
+    portraitFacts, selfie: { ...selfieOptions, promptTemplate: '沿用参考图的衣服。{scene}' },
+  }, '桥边露出惊讶的表情。');
+  for (const shot of [duo, solo]) {
+    const sent = String(shot?.payload?.prompt);
+    assert.match(sent, /苏州.*当地 21:30/);
+    assert.match(sent, /夜间预报 4℃.*保暖外套/);
+    assert.match(sent, /惊讶的表情/);
+    assert.doesNotMatch(sent, /沿用参考图的衣服|五官和服装不变/);
+  }
+  assert.match(String(duo?.payload?.prompt), /两位分别保留各自参考形象的脸型、五官、发型、发色和标志性特征/);
+});
+
+test('显式 scene 不走自拍，显式 solo 不带旅伴；已编译创作提示词绕过模板', async () => {
+  const [scene] = await capturePhoto({ ...duoContext, cast: 'scene', authoredPrompt: '采光充足的石桥全景' }, {}, COMPILED_PROMPT);
+  assert.equal(scene?.url, 'https://scene.example.com/v1/images/generations');
+  assert.equal(scene?.payload?.prompt, `${COMPILED_PROMPT}\n出镜要求：只描绘场景，不出现人物。`);
+  const [neutralScene] = await capturePhoto({ ...duoContext, cast: 'scene' }, { selfie: null, scene: null });
+  assert.match(String(neutralScene?.payload?.prompt), /晨光.*\n.*\n.*只描绘场景，不出现人物/);
+  const [solo] = await capturePhoto({ ...duoContext, cast: 'solo' });
+  assert.match(String(solo?.payload?.prompt), /旧自拍模板.*\n.*只描绘本人一位角色/s);
+  assert.doesNotMatch(String(solo?.payload?.prompt), /旅伴甲|画面里没有人物/);
+  assert.equal('images' in solo!.payload!, false);
+  const [authoredSolo] = await capturePhoto({ ...duoContext, cast: 'solo', authoredPrompt: '采光充足的石桥全景' }, {}, COMPILED_PROMPT);
+  assert.ok(String(authoredSolo?.payload?.prompt).startsWith(`${COMPILED_PROMPT}\n出镜要求：只描绘本人一位角色，不出现其他人。`));
+  assert.match(String(authoredSolo?.payload?.prompt), /保留参考形象的脸型、五官、发型、发色/);
+  assert.doesNotMatch(String(scene?.payload?.prompt), /服装按|表情按/);
 });

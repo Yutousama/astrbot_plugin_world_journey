@@ -67,6 +67,7 @@ const WRAPPER_OWNED_KEYS = [
   'selfieEnabled', 'selfieReference', 'selfieReferencePath', 'selfieSubject', 'selfiePrompt',
   'selfieApi', 'selfieKey', 'selfieModel', 'selfieMode', 'selfieEditJson', 'selfieNativeUrl',
   'selfieImageField', 'selfieSize',
+  'partnerReference', 'partnerReferenceCollage',
   // 套壳维护的模型列表（上游只认一个 imageModel 字符串）。
   'imageModels',
   // 请求形状兼容开关与提示词模板（也是套壳在读）。

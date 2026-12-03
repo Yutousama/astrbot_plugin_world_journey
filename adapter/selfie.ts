@@ -27,6 +27,8 @@
  */
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
+import { composeCompanionReference, type CompanionPhotoContext } from './companion-photo.ts';
+import { portraitDirection, type PortraitFacts } from './portrait-prompt.ts';
 
 export interface SelfieOptions {
   readonly enabled: boolean;
@@ -150,18 +152,37 @@ export interface ResolvedShape {
 const SHAPES: readonly ImageShape[] = ['grok', 'openai', 'relay', 'generation', 'wan'];
 
 /**
+ * 千问系原生方言（万相 / Qwen-Image）的模型名。
+ *
+ * **这条字符串的字面量必须和 Python 壳 `config_map.py` 的 `WAN_MODEL_PATTERN` 逐字一致**：
+ * 参考图的压缩上限按方言分两档（wan 方言要小一个数量级，见那边注释），判据分家就会出现
+ * 「TS 认定走 wan、Python 还按 openai 那档压图」这种两边都自洽、合起来必挂的状态。
+ * `test/python/test_reference_cap.py` 守着这一点。
+ */
+export const WAN_MODEL_PATTERN = '^(?:(wan\\d|wanx|wan-)[\\w.-]*image|qwen[-_.]?image)';
+
+const WAN_MODEL = new RegExp(WAN_MODEL_PATTERN, 'i');
+
+/**
  * 模型名 → 形状。只收「形状能由模型名断定」的族，剩下的交给接口地址或默认。
  *
  * - `grok` / `imagine`：xAI 的编辑接口只有 JSON + `image:{url}` 一种吃法。
  *   **走中转站同样照收**，所以这条不看域名。
  * - `dall-e` / `gpt-image` / `chatgpt-image`：OpenAI 原生 edits 就是 multipart。
- * - **`wan*` 故意不在这里**：万相的模型名既可能配百炼原生端点（要 `wan` 形状），
- *   也可能配中转站的 OpenAI 兼容端点（要 `openai`/`relay`）。这种歧义只能由地址决定，
- *   所以 `wan` 只走 host 那条判断。
+ * - `wan`（万相 / Qwen-Image）：以前**故意不在这里**，理由是「万相模型名既可能配百炼原生端点
+ *   （要 `wan` 形状），也可能配中转站的 OpenAI 兼容端点（要 `openai`/`relay`）」，只能由地址决定。
+ *   实测把这个歧义否掉了：同一个千问兼容网关
+ *   `POST {compatible-mode}/v1/images/generations` → `400 url error, please check url`，
+ *   `POST {compatible-mode}/v1/images/edits` → `404 Api not found`，
+ *   只有原生 `multimodal-generation` 出图。也就是说**这家没有「兼容端点也能画」那一档**，
+ *   按地址猜反而会稳定猜错（中转站域名不含 aliyuncs/dashscope/bailian → 落到默认 openai）。
+ *   所以改成按模型名点名；host 那条判断保留，仍然能覆盖直连百炼的场景。
+ *   要钉回别的方言，走 `extra_config` 的 `{"imageShape":"openai"}` —— 显式值优先级最高。
  */
 const MODEL_SHAPES: ReadonlyArray<readonly [RegExp, ImageShape]> = [
   [/grok|imagine/i, 'grok'],
   [/^(dall-?e|gpt-image|chatgpt-image)/i, 'openai'],
+  [WAN_MODEL, 'wan'],
 ];
 
 /** 模型名能说明的形状；认不出返回空串。`auto` 的解析和「配错了要提醒」都用它，
@@ -231,6 +252,86 @@ export function describeShape(shape: ResolvedShape, model?: string): string {
 export function shapeIsAuto(value: string | undefined): boolean {
   const raw = (value ?? '').trim().toLowerCase();
   return !raw || raw === 'auto' || !(SHAPES as readonly string[]).includes(raw);
+}
+
+function supportsDualReference(shape: ImageShape, model: string): boolean {
+  return shape === 'grok' || (shape === 'openai' && !/^dall-?e/i.test(model))
+    || (shape === 'wan' && QWEN_IMAGE_MODEL.test(model));
+}
+
+function neutralCompanionScene(prompt: string): string {
+  return prompt
+    .replace(/^一张真实旅行照片：/, '')
+    .replace(/(?:画面里(?:没有人物|有一个人|只有这一个人|没有其他人)|视角像路过的人|胶片质感|远处有几个观众|远处散着几个很小的行人)[^。！？\n]*[。！？]?/g, '')
+    .trim();
+}
+
+function withNoTextGuard(prompt: string): string {
+  const noText = /(?:没有|不出现|不要)(?:可读)?文字|\bno (?:readable )?text\b/i.test(prompt);
+  const noWatermark = /(?:没有|不出现|不要)(?:[^。\n]{0,22})水印|\bno (?:[^.\n]{0,32})watermarks?\b/i.test(prompt);
+  const noBorder = /(?:没有|不出现|不要)(?:[^。\n]{0,27})边框|\bno (?:[^.\n]{0,32})borders?\b/i.test(prompt);
+  const missing = [!noText && '文字', !noWatermark && '水印', !noBorder && '边框'].filter(Boolean);
+  return [prompt, missing.length ? `画面没有${missing.join('、')}。` : ''].filter(Boolean).join('\n');
+}
+
+function twoPersonPrompt(prompt: string, name: string, collage: boolean): string {
+  const assignment = collage ? '单张参考图包含两种不同的角色外貌，是本人和旅伴各自的参考。'
+    : `第一张参考图是本人，第二张是${name}的外貌参考。`;
+  return `${prompt}\n画面中是本人和${name}两位。${assignment}两位分别保留各自参考形象的脸型、五官、发型、发色和标志性特征，不要互换或融合。在同一场景自然合影，不沿用参考图布局。`;
+}
+
+function twoSelfPrompt(prompt: string, companion: string, roleDescription?: string): string {
+  const identity = roleDescription === undefined
+    ? '所给的单张参考图同时作为两位角色的外貌参考。'
+    : roleDescription.trim() ? `两位均使用同一角色设定：${roleDescription.trim()}。` : '';
+  return `${prompt}\n画面中一位是本人，另一位代表${companion}；两位都使用本人的外貌造型。${identity}`;
+}
+
+class DualReferenceUnsupported extends Error {}
+
+function isDualUnsupported(detail: string): boolean {
+  return /multi(?:ple)?[-_ ]?(?:input[-_ ]?)?(?:images?|references?)[^.。\n]{0,60}(?:not (?:supported|allowed)|unsupported)/i.test(detail)
+    || /(?:does not support|cannot accept|unsupported)[^.。\n]{0,50}multi(?:ple)?[-_ ]?(?:input[-_ ]?)?(?:images?|references?)/i.test(detail)
+    || /(?:only (?:accepts? |supports? |allows? )?(?:a single|one|1)|(?:at most|no more than) (?:one|1))\s+(?:input )?(?:images?|references?)\b/i.test(detail)
+    || /max(?:imum)?(?: number of)? (?:input )?(?:images?|references?)\s*(?:is|[:=])\s*(?:one|1)\b/i.test(detail)
+    || /(?:unknown|unrecognized|unexpected|unsupported) (?:field|parameter|argument)\s*[:=]?\s*["'`]?images\b/i.test(detail)
+    || /(?:仅|只)(?:能|支持|接受|允许)?(?:输入|上传|使用)?一张(?:图|参考图)|不支持(?:输入)?多(?:张)?(?:图|参考图)/.test(detail);
+}
+
+function editResponseError(status: number, detail: string, dual: boolean, hint = ''): Error {
+  const message = `自拍接口 HTTP ${status}${detail ? `：${detail}` : ''}${hint}`;
+  return dual && [400, 415, 422, 501].includes(status) && isDualUnsupported(detail)
+    ? new DualReferenceUnsupported(message)
+    : new Error(message);
+}
+
+async function tryCompanionReference(ref: string, fetchImpl: typeof fetch): Promise<ReferenceImage | undefined> {
+  try {
+    const reference = await loadReference(ref, fetchImpl);
+    return sniffImage(reference.bytes) ? reference : undefined;
+  } catch {
+    // 找不到或读不出参考图时，只降级当前拍照，不影响其他拍照模式。
+    return undefined;
+  }
+}
+
+async function tryCompanionCollage(
+  primary: ReferenceImage,
+  companion: ReferenceImage,
+  small: boolean,
+  compose: typeof composeCompanionReference,
+): Promise<ReferenceImage | undefined> {
+  // 与 Python config_map.py 的两档参考图上限一致；原生网关尤其容易因大图转存而失败。
+  const limits = small ? { maxSide: 512, maxBytes: 32_000 } : { maxSide: 1024, maxBytes: 600_000 };
+  try {
+    const bytes = await compose([primary.bytes, companion.bytes], limits);
+    if (bytes.length <= limits.maxBytes && sniffImage(bytes) === 'image/jpeg') {
+      return { bytes, mime: 'image/jpeg', name: 'companion-reference.jpg' };
+    }
+  } catch {
+    // 拼图不可用时，不再尝试给服务商发送双图。
+  }
+  return undefined;
 }
 
 function hostOf(api: string): string {
@@ -352,6 +453,11 @@ export interface PhotoProxyOptions {
    * 拿不到（或没传）时用本机时间兜底。
    */
   readonly clock?: () => Promise<string | null>;
+  readonly portraitFacts?: () => Promise<PortraitFacts>;
+  readonly hasTextCast?: () => boolean;
+  /** 仅当前拍照请求的出镜意图；无上下文时保留旧行为。 */
+  readonly photoContext?: () => CompanionPhotoContext | undefined;
+  readonly composeCompanionReference?: typeof composeCompanionReference;
 }
 
 export interface PhotoProxy {
@@ -682,7 +788,8 @@ export function installPhotoProxy(
    */
   const shapeActive = sceneShapes.some((s) => s.shape === 'grok');
   // 自拍、空镜套模板、配了「第二个模型」、开了兼容开关或要改形状时才需要拦请求。
-  if (!selfie && !scene && models.length < 2 && !compatActive && !shapeActive) return { uninstall: () => {}, fetch: fetchImpl };
+  const legacyActive = selfie || scene || models.length >= 2 || compatActive || shapeActive;
+  if (!legacyActive && !opts.photoContext) return { uninstall: () => {}, fetch: fetchImpl };
   if (selfie && selfie.references.length === 0) {
     log.warn('自拍已开启，但没有参考图；照片会失败而不是退回空镜。请在插件配置里上传 selfie_reference。');
   }
@@ -694,59 +801,120 @@ export function installPhotoProxy(
     const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
     if (!body || !prompt) return original(input, init);
 
-    // 自拍模型留空时，用上游请求里的 model（= 生图模型名的第一个）兜底。
-    const selfieModels = selfie ? modelListOf(selfie.model) : [];
-    /*
-     * 只套空镜模板、没配降级列表时也得发得出去：沿用上游原本选定的模型，
-     * 只把提示词换成模板渲染的结果。
-     */
-    const fallbackModel = stringOf(body.model).trim() || 'gpt-image-1';
-    const candidates = selfie
-      ? (selfieModels.length ? selfieModels : [fallbackModel])
-      : (models.length ? models : [fallbackModel]);
-
+    const context = opts.photoContext?.();
+    const authored = Boolean(context?.authoredPrompt);
+    const companion = context?.cast === 'auto' ? context.companion : undefined;
+    const explicitCast = context?.cast === 'scene' || context?.cast === 'solo';
+    if (!legacyActive && !authored && !companion && !explicitCast && !opts.hasTextCast?.()) return original(input, init);
+    const self = context?.cast === 'scene' ? null : selfie;
+    let edit = self;
     let references: ReferenceImage[] = [];
-    let clock: string | undefined;
-    if (selfie || scene) {
-      if (selfie) {
-        try {
-          references = await loadSelfieReferences(selfie, referenceCap, original);
-        } catch (e) {
-          const message = errText(e);
-          log.warn(`自拍生图失败：${message}`);
-          return jsonResponse({ error: { message } }, 502);
+    let companionReference: ReferenceImage | undefined;
+    if (companion) {
+      if (self) {
+        // 双人只需要一个本人的外貌参考。坏文件不该阻止她和旅伴出镜。
+        for (const ref of self.references.filter(Boolean)) {
+          const loaded = await tryCompanionReference(ref, original);
+          if (loaded) { references = [loaded]; break; }
         }
       }
+      if (references.length && companion.reference) {
+        companionReference = await tryCompanionReference(companion.reference, original);
+      }
+      if (!references.length) edit = null;
+    } else if (edit) {
       try {
-        clock = (await opts.clock?.()) ?? undefined;
-      } catch {
-        // 取不到当地时间只影响描述词，用本机时间兜底即可，不让生图失败。
-        clock = undefined;
+        references = await loadSelfieReferences(edit, referenceCap, original);
+      } catch (e) {
+        const message = errText(e);
+        log.warn(`自拍生图失败：${message}`);
+        return jsonResponse({ error: { message } }, 502);
       }
     }
 
-    const scenePrompt = scene
-      ? renderImagePrompt(prompt, {
-        subject: scene.subject ?? '',
-        promptTemplate: scene.promptTemplate,
-        style: scene.style,
-      }, clock)
-      : prompt;
-    if (scene && !selfie) logPrompt(log, 'scene', scenePrompt);
+    // 自拍模型留空时，用上游请求里的 model（= 生图模型名的第一个）兜底。
+    const fallbackModel = stringOf(body.model).trim() || 'gpt-image-1';
+    const candidates = (edit ? modelListOf(edit.model) : models);
+    const attempts = candidates.length ? candidates : [fallbackModel];
+    const compiled = (authored ? context?.legacyAuthoredPrompt : undefined) ?? prompt;
+    let outgoingPrompt = compiled;
+    let clock: string | undefined;
+    if (!authored && context && (companion || (explicitCast && !edit))) {
+      const fallback = await context.buildFallback?.().catch(() => undefined);
+      const clean = neutralCompanionScene(fallback?.trim() || prompt);
+      outgoingPrompt = withNoTextGuard(clean);
+    }
+    if (context?.cast === 'scene') outgoingPrompt += '\n出镜要求：只描绘场景，不出现人物。';
+    if (context?.cast === 'solo' && (authored || !edit)) {
+      const role = !edit ? context.roleDescription.trim() : '';
+      outgoingPrompt += `\n出镜要求：只描绘本人一位角色，不出现其他人。${role ? `本人设定：${role}。` : ''}`;
+    }
+    if (companion && context) {
+      if (!edit) outgoingPrompt = twoSelfPrompt(outgoingPrompt, companion.name, context.roleDescription);
+    } else if (!authored && (!explicitCast || edit)) {
+      if (edit || scene) {
+        try { clock = (await opts.clock?.()) ?? undefined; } catch {
+          // 取不到当地时间只影响描述词，不让生图失败。
+        }
+      }
+      if (!edit && scene) {
+        outgoingPrompt = renderImagePrompt(prompt, {
+          subject: scene.subject ?? '',
+          promptTemplate: scene.promptTemplate,
+          style: scene.style,
+        }, clock);
+        logPrompt(log, 'scene', outgoingPrompt);
+      }
+    }
 
+    const portrait = Boolean(edit || companion || context?.cast === 'solo' || (context?.cast !== 'scene' && !scene && opts.hasTextCast?.()));
+    const facts = portrait ? await opts.portraitFacts?.().catch(() => undefined) : undefined;
     const failures: string[] = [];
-    for (const model of candidates) {
+    const collages = new Map<boolean, Promise<ReferenceImage | undefined>>();
+    let singleRetryUsed = false;
+    for (const model of attempts) {
       try {
-        if (selfie) {
+        if (edit) {
           // 每换一个模型都重新认一次形状，参考图也按那个形状截断。
-          const attempt = shapeFor(selfie, model);
-          const result = await generateSelfieWithModel(
-            selfie, attempt, model, body, prompt, original, log,
-            references.slice(0, referenceLimit(attempt.shape)), clock,
+          const attempt = shapeFor(edit, model);
+          const generate = (refs: ReferenceImage[], finalPrompt?: string) => generateSelfieWithModel(
+            edit, attempt, model, body, prompt, original, log, refs, clock, finalPrompt, Boolean(companion), facts,
           );
+          if (!companion || !context) {
+            const soloPrompt = context?.cast === 'solo' && !authored
+              ? `${renderImagePrompt(neutralCompanionScene(prompt), edit, clock)}\n出镜要求：只描绘本人一位角色，不出现其他人。`
+              : undefined;
+            const result = await generate(references.slice(0, referenceLimit(attempt.shape)), authored ? outgoingPrompt : soloPrompt);
+            return jsonResponse({ data: [result] });
+          }
+          const primary = references[0]!;
+          const single = () => generate([primary], twoSelfPrompt(outgoingPrompt, companion.name));
+          let result: SelfieImage;
+          if (context.collage && companionReference) {
+            const small = attempt.shape === 'wan';
+            let collage = collages.get(small);
+            if (!collage) {
+              collage = tryCompanionCollage(primary, companionReference, small, opts.composeCompanionReference ?? composeCompanionReference);
+              collages.set(small, collage);
+            }
+            const reference = await collage;
+            result = reference
+              ? await generate([reference], twoPersonPrompt(outgoingPrompt, companion.name, true))
+              : await single();
+          } else if (!context.collage && companionReference && supportsDualReference(attempt.shape, model)) {
+            try {
+              result = await generate([primary, companionReference], twoPersonPrompt(outgoingPrompt, companion.name, false));
+            } catch (e) {
+              if (singleRetryUsed || !(e instanceof DualReferenceUnsupported)) throw e;
+              singleRetryUsed = true;
+              result = await single();
+            }
+          } else {
+            result = await single();
+          }
           return jsonResponse({ data: [result] });
         }
-        const outgoing: Record<string, unknown> = scene ? { ...body, prompt: scenePrompt } : { ...body };
+        const outgoing: Record<string, unknown> = { ...body, prompt: portrait ? portraitDirection(outgoingPrompt, facts, false) : outgoingPrompt };
         if (shapeFor(sceneInput, model).shape === 'grok') applyGrokShape(outgoing, (opts.quality ?? '').trim());
         applyCompat(outgoing, compat);
         const res = await replayWithModel(
@@ -764,9 +932,9 @@ export function installPhotoProxy(
       } catch (e) {
         const why = errText(e);
         failures.push(`${model}：${why}`);
-        if (selfie) log.warn(`自拍模型 ${model} 失败：${why}`);
-        // 连不上/超时不是模型的问题，换下一个也是同一个结果；交回上游按原样报错。
-        if (!selfie) throw e;
+        if (edit) log.warn(`自拍模型 ${model} 失败：${why}`);
+        // 普通空镜遇到网络错误仍交回上游；双人走完配置的模型链。
+        if (!edit && !companion) throw e;
       }
     }
     const message = candidates.length > 1
@@ -800,6 +968,7 @@ export async function generateSelfieBytes(
   fetchImpl: typeof fetch = globalThis.fetch,
   log: SelfieLogger = { info: () => {}, warn: () => {} },
   clock?: string,
+  facts?: PortraitFacts,
 ): Promise<{ bytes: Uint8Array; mime: string }> {
   const models = modelListOf(opts.model);
   const candidates = models.length ? models : ['gpt-image-1'];
@@ -819,7 +988,7 @@ export async function generateSelfieBytes(
       const attempt = shapeForModel(model);
       result = await generateSelfieWithModel(
         opts, attempt, model, {}, prompt, fetchImpl, log,
-        references.slice(0, referenceLimit(attempt.shape)), clock,
+        references.slice(0, referenceLimit(attempt.shape)), clock, undefined, false, facts,
       );
       break;
     } catch (e) {
@@ -1041,12 +1210,17 @@ async function generateSelfieWithModel(
   log: SelfieLogger,
   references: ReferenceImage[],
   clock?: string,
+  finalPrompt?: string,
+  companionPhoto = false,
+  facts?: PortraitFacts,
 ): Promise<SelfieImage> {
   const api = opts.api.trim().replace(/\/+$/, '');
   if (!api) throw new Error('自拍生图接口没填（selfie_api / image_api）');
   if (!references.length) throw new Error('没有参考图：请在插件配置里上传 selfie_reference');
   const reference = references[0]!;
-  const prompt = renderImagePrompt(originalPrompt, opts, clock);
+  const base = finalPrompt ?? renderImagePrompt(originalPrompt, opts, clock);
+  const identity = companionPhoto ? '' : '\n本人保留参考形象的脸型、五官、发型、发色和标志性特征。';
+  const prompt = portraitDirection(base + identity, facts ?? { clock });
   logPrompt(log, `selfie-${shape.shape}`, prompt);
   const timeoutMs = opts.timeoutMs ?? 120_000;
   let size = opts.size.trim() || stringOf(upstreamBody.size) || '1024x1024';
@@ -1057,8 +1231,9 @@ async function generateSelfieWithModel(
   const headers: Record<string, string> = {};
   if (opts.key.trim()) headers.authorization = `Bearer ${opts.key.trim()}`;
 
+  const dual = companionPhoto && references.length === 2;
   if (shape.shape === 'wan') {
-    return await generateNative(opts, api, model, size, prompt, reference, headers, fetchImpl, log, timeoutMs);
+    return await generateNative(opts, api, model, size, prompt, references, headers, fetchImpl, log, timeoutMs, dual);
   }
 
   /*
@@ -1079,7 +1254,7 @@ async function generateSelfieWithModel(
     const res = await postJsonWithHint(`${api}/images/edits`, headers, payload, fetchImpl, timeoutMs, api);
     if (!res.ok) {
       const detail = (await res.text()).slice(0, 500);
-      throw new Error(`自拍接口 HTTP ${res.status}${detail ? `：${detail}` : ''}${proxyHint(api)}`);
+      throw editResponseError(res.status, detail, dual, proxyHint(api));
     }
     log.info(`自拍接口响应：HTTP ${res.status}（grok），content-length=${res.headers.get('content-length') ?? '?'}`);
     const image = parseImagePayload(await readJson(res, log));
@@ -1142,7 +1317,11 @@ async function generateSelfieWithModel(
     form.set('n', '1');
     if (size && opts.noSize !== true) form.set('size', size);
     if (opts.noResponseFormat !== true) form.set('response_format', 'b64_json');
-    form.set('image', new Blob([reference.bytes], { type: reference.mime }), reference.name);
+    if (dual) {
+      for (const ref of references) form.append('image[]', new Blob([ref.bytes], { type: ref.mime }), ref.name);
+    } else {
+      form.set('image', new Blob([reference.bytes], { type: reference.mime }), reference.name);
+    }
     res = await fetchImpl(`${api}/images/edits`, { method: 'POST', headers, body: form });
     /*
      * 415：对方明确不收 multipart。
@@ -1153,7 +1332,8 @@ async function generateSelfieWithModel(
       || res.status >= 500
       || res.status === 400
       || res.status === 422;
-    if (retryable) {
+    // 双人不能悄悄切到单图 JSON，否则输入和提示词会对不上。
+    if (retryable && !companionPhoto) {
       const peek = await res.clone().text().catch(() => '');
       if (res.status >= 500 || res.status === 415
         || /multipart|content-type|application\/json|image|图片/i.test(peek)) {
@@ -1163,7 +1343,7 @@ async function generateSelfieWithModel(
   }
   if (!res.ok) {
     const detail = (await res.text()).slice(0, 500);
-    throw new Error(`自拍接口 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+    throw editResponseError(res.status, detail, dual);
   }
   log.info(`自拍接口响应：HTTP ${res.status}（edit），content-length=${res.headers.get('content-length') ?? '?'}`);
   const image = parseImagePayload(await readJson(res, log));
@@ -1272,28 +1452,41 @@ async function generateNative(
   model: string,
   size: string,
   prompt: string,
-  reference: { bytes: Uint8Array; mime: string; name: string },
+  references: ReferenceImage[],
   headers: Record<string, string>,
   fetchImpl: typeof fetch,
   log: SelfieLogger,
   timeoutMs = 120_000,
+  dual = false,
 ): Promise<{ b64_json?: string; url?: string }> {
   // 阿里百炼原生万相端点。selfie_api 可以是 compatible-mode 地址，取 origin 后拼原生路径。
   const nativeUrl = (opts.nativeUrl ?? '').trim()
     || `${new URL(api).origin}/api/v1/services/aigc/multimodal-generation/generation`;
-  const dataUrl = `data:${reference.mime};base64,${Buffer.from(reference.bytes).toString('base64')}`;
+  const qwenImage = QWEN_IMAGE_MODEL.test(model.trim());
   const parameters: Record<string, unknown> = {
     n: 1,
     watermark: false,
     thinking_mode: false,
   };
-  if (size && opts.noSize !== true) parameters.size = nativeSize(size);
+  const sized = nativeSize(size, model);
+  if (sized && opts.noSize !== true) parameters.size = sized;
+  /*
+   * 官方：`response_format:"b64_json"` **只有 qwen-image-3.0 / 3.0-pro 的同步调用**支持
+   * （异步传它会 `InvalidParameter`）。我们这条就是同步调用，直接要 base64，
+   * 省掉「再下一个 24 小时时效的签名 URL」那一步 —— 那一跳失败时表现是
+   * 「图已经生成了、也扣钱了，但照片没到手」，重试还会再扣一次。
+   */
+  if (qwenImage && opts.noResponseFormat !== true) parameters.response_format = 'b64_json';
+  log.info(
+    `原生方言 ${model}：尺寸 ${sized && opts.noSize !== true ? sized : '（模型自选）'}`
+    + `，返回 ${parameters.response_format === 'b64_json' ? 'b64_json' : 'url'}`,
+  );
   const payload = {
     model,
     input: {
       messages: [{
         role: 'user',
-        content: [{ image: dataUrl }, { text: prompt }],
+        content: [...references.map((ref) => ({ image: dataUrlOf(ref) })), { text: prompt }],
       }],
     },
     parameters,
@@ -1302,20 +1495,49 @@ async function generateNative(
   log.info(`自拍接口响应：HTTP ${res.status}（native），content-length=${res.headers.get('content-length') ?? '?'}`);
   if (!res.ok) {
     const detail = (await res.text()).slice(0, 500);
-    throw new Error(`自拍接口 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+    throw editResponseError(res.status, detail, dual);
   }
   const parsed = await readJson(res, log);
+  if (dual && parsed && typeof parsed === 'object' && !('output' in parsed)) {
+    const detail = stringOf((parsed as { message?: unknown }).message);
+    if (isDualUnsupported(detail)) throw new DualReferenceUnsupported(detail);
+  }
   const image = extractNativeImage(parsed);
   logSelfieImage(image, log);
   return image;
 }
 
-function nativeSize(size: string): string {
+/**
+ * 原生方言里的**千问图像族**（`qwen-image…`）。它的尺寸写法和万相不一样，见 `nativeSize`。
+ * 这条判据和 `WAN_MODEL_PATTERN` 同族：认不出的模型名一律按万相的老写法发（保持旧行为）。
+ */
+const QWEN_IMAGE_MODEL = /^qwen[-_.]?image/i;
+
+/**
+ * 原生方言的尺寸写法**按模型族分两种**，写错不报错、只会静默不按你要的出图：
+ *
+ * - 万相（`wan…image` / `wanx…`）：档位字符串 `1K` / `2K`；留空补 `1K`（旧行为）。
+ * - 千问图像（`qwen-image…`）：官方要 `宽*高`（**星号**），总像素须在 `512*512`–`2048*2048`、
+ *   宽高比 1:8–8:1；留空或超出范围就**不发 `size`**，让模型自己选（官方：不指定时由模型自动选择）。
+ *
+ * 以前这里不分族，把 `1024x1024` 折成 `1K` 一起发给千问 —— 它根本不认 `1K`，
+ * 实测出图 768×1365（尺寸等于没生效，而且一声不吭）。
+ */
+function nativeSize(size: string, model: string): string {
   const value = size.trim();
-  if (!value) return '1K';
-  if (value === '1024x1024') return '1K';
-  if (value === '2048x2048') return '2K';
-  return value;
+  if (!QWEN_IMAGE_MODEL.test(model.trim())) {
+    if (!value) return '1K';
+    if (/^1024x1024$/i.test(value)) return '1K';
+    if (/^2048x2048$/i.test(value)) return '2K';
+    return value;
+  }
+  const m = /^(\d{3,5})\s*[x×*]\s*(\d{3,5})$/i.exec(value);
+  if (!m) return '';
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  const ratio = Math.max(w, h) / Math.min(w, h);
+  if (w * h < 512 * 512 || w * h > 2048 * 2048 || ratio > 8) return '';
+  return `${w}*${h}`;
 }
 
 function extractNativeImage(payload: unknown): { b64_json?: string; url?: string } {

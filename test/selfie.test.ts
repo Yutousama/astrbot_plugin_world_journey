@@ -388,6 +388,127 @@ test('native 模式把 data URL 放进万相 input.messages，并解析 output.c
   }
 });
 
+/*
+ * 原生方言内部其实有**两种尺寸写法**，写错不报错、只会静默不按你要的出图：
+ * 万相认档位 `1K`/`2K`，千问图像（qwen-image…）认 `宽*高`（星号），
+ * 给它发 `1K` 实测就是「尺寸配置等于没生效」——出图 768×1365。
+ * 另外 `response_format:"b64_json"` 只有 qwen-image-3.0/3.0-pro 的同步调用支持。
+ */
+async function nativeCapture(model: string, size: string, reply: Record<string, unknown>) {
+  const dir = tempDir();
+  const ref = join(dir, 'ref.png');
+  writeFileSync(ref, Buffer.from(PNG_B64, 'base64'));
+  const bodies: string[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      bodies.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(reply));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const restore = installSelfieProxy({
+    enabled: true,
+    references: [ref],
+    api: `http://127.0.0.1:${address.port}/compatible-mode/v1`,
+    key: 'test-key',
+    model,
+    mode: 'native',
+    size,
+    imageField: 'image_url',
+    subject: '大肥鱼',
+    promptTemplate: '',
+  }, { info: () => {}, warn: () => {} });
+  return {
+    async send() {
+      const res = await fetch('http://upstream.invalid/v1/images/generations', {
+        method: 'POST',
+        body: JSON.stringify({ model, prompt: '一张真实旅行照片：大理。' }),
+      });
+      return { status: res.status, payload: await res.json() as { data: Array<{ url?: string; b64_json?: string }> } };
+    },
+    body: () => JSON.parse(bodies[0]!) as { parameters?: Record<string, unknown> },
+    close: async () => {
+      restore();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+test('qwen-image 走原生：尺寸发 宽*高（星号），并要 b64_json', async () => {
+  const cap = await nativeCapture('qwen-image-3.0-pro', '1024x1024', {
+    output: { choices: [{ message: { content: [{ image: `data:image/png;base64,${PNG_B64}` }] } }] },
+  });
+  try {
+    const out = await cap.send();
+    assert.equal(out.status, 200);
+    assert.equal(out.payload.data[0]?.b64_json, PNG_B64, 'b64_json 应该直接解出来，不再下载签名 URL');
+    const parameters = cap.body().parameters ?? {};
+    assert.equal(parameters.size, '1024*1024');
+    assert.equal(parameters.response_format, 'b64_json');
+    assert.equal(parameters.n, 1);
+    assert.equal(parameters.watermark, false);
+    assert.equal(parameters.thinking_mode, false, '思考模式默认开，会白白多等几十秒');
+  } finally {
+    await cap.close();
+  }
+});
+
+test('万相走原生：尺寸仍是档位 1K，且不发 response_format', async () => {
+  const cap = await nativeCapture('wan2.7-image', '1024x1024', {
+    output: { choices: [{ message: { content: [{ image: 'https://example.test/out.png' }] } }] },
+  });
+  try {
+    const out = await cap.send();
+    assert.equal(out.payload.data[0]?.url, 'https://example.test/out.png');
+    const parameters = cap.body().parameters ?? {};
+    assert.equal(parameters.size, '1K');
+    assert.equal('response_format' in parameters, false, 'b64_json 只有 qwen-image-3.0 系列同步支持');
+  } finally {
+    await cap.close();
+  }
+});
+
+test('qwen-image 的尺寸写法：非法的一律不发，留空按 1024*1024 兜底', async () => {
+  // 比例 / 超范围 → 不发 size，让模型自选（官方：不指定时由模型自动选择）。
+  for (const size of ['3:4', '4096x4096', '100x100']) {
+    const cap = await nativeCapture('qwen-image-3.0-pro', size, {
+      output: { choices: [{ message: { content: [{ image: 'https://example.test/out.png' }] } }] },
+    });
+    try {
+      await cap.send();
+      const parameters = cap.body().parameters ?? {};
+      assert.equal('size' in parameters, false, `不该发 size：${size}`);
+    } finally {
+      await cap.close();
+    }
+  }
+  // 边界：512*512 正好是官方下限，要发。
+  const low = await nativeCapture('qwen-image-3.0-pro', '512x512', {
+    output: { choices: [{ message: { content: [{ image: 'https://example.test/out.png' }] } }] },
+  });
+  try {
+    await low.send();
+    assert.equal((low.body().parameters ?? {}).size, '512*512');
+  } finally {
+    await low.close();
+  }
+  // 留空：自拍路径沿用「上游请求体 size → 1024x1024」的既有兜底，千问这边就写成 1024*1024。
+  const empty = await nativeCapture('qwen-image-3.0-pro', '', {
+    output: { choices: [{ message: { content: [{ image: 'https://example.test/out.png' }] } }] },
+  });
+  try {
+    await empty.send();
+    assert.equal((empty.body().parameters ?? {}).size, '1024*1024');
+  } finally {
+    await empty.close();
+  }
+});
+
 test('自拍开启但没有参考图时照片失败，不退回空镜', async () => {
   const restore = installSelfieProxy({
     enabled: true,
@@ -972,23 +1093,53 @@ test('auto 先看模型名：grok 系走 grok，gpt-image 系走 multipart，都
   assert.equal(grok.guessed, true);
   assert.equal(resolveImageShape({ api: relay, model: 'gpt-image-2.6-flare' }).shape, 'openai');
   assert.equal(resolveImageShape({ api: relay, model: 'dall-e-3' }).shape, 'openai');
+  // 千问系（万相 / Qwen-Image）也按模型名点名：见下面那条测试的证据注释。
+  const qwen = resolveImageShape({ api: relay, model: 'qwen-image-3.0-pro' });
+  assert.equal(qwen.shape, 'wan');
+  assert.equal(qwen.source, 'model');
   // 认不出来的模型名不硬猜：域名也没信息时回到默认 openai。
-  const unknown = resolveImageShape({ api: relay, model: 'qwen-image-3.0-pro' });
+  const unknown = resolveImageShape({ api: relay, model: 'sora_image' });
   assert.equal(unknown.shape, 'openai');
   assert.equal(unknown.source, 'default');
   // 给列表就取第一个。
   assert.equal(resolveImageShape({ api: relay, model: ['grok-imagine-image', 'gpt-image-2.6-flare'] }).shape, 'grok');
 });
 
-test('万相的形状只由地址定：模型名 wan* 不足以断定该走原生端点', () => {
-  // 同一个模型名，配百炼原生 → wan，配中转站 → openai（中转站是 OpenAI 兼容面）。
+/*
+ * 万相 / Qwen-Image 的形状**改成**由模型名点名。
+ *
+ * 原来只按地址认（`dashscope|aliyuncs|bailian`），理由是「同一个模型名既可能配百炼原生
+ * （要 wan），也可能配中转站的 OpenAI 兼容面（要 openai/relay）」。实测把这个歧义否掉了：
+ * 同一个千问兼容网关上 ——
+ *   POST {compatible-mode}/v1/images/generations → 400 `url error, please check url`
+ *   POST {compatible-mode}/v1/images/edits       → 404 `Api not found`
+ *   POST /api/v1/services/aigc/multimodal-generation/generation → 200，出图
+ * 也就是这家没有「兼容面也能画」那一档；而走中转站时域名里永远不含
+ * aliyuncs/dashscope/bailian，按地址猜就等于稳定猜错。
+ * 想钉回别的方言，`extra_config` 的 `{"imageShape":"openai"}` 优先级最高。
+ */
+test('万相 / Qwen-Image 按模型名走原生方言，视频名不算，显式值仍可覆盖', () => {
   assert.equal(
     resolveImageShape({ api: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'wan2.7-image' }).shape,
     'wan',
   );
+  // 中转站域名不含 aliyuncs —— 现在也认得出 wan 方言。
+  const viaRelay = resolveImageShape({ api: 'https://relay.example.com/v1', model: 'wan2.7-image' });
+  assert.equal(viaRelay.shape, 'wan');
+  assert.equal(viaRelay.source, 'model');
+  assert.equal(resolveImageShape({ api: 'https://relay.example.com/v1', model: 'wanx2.1-imageedit' }).shape, 'wan');
+  assert.equal(resolveImageShape({ api: 'https://relay.example.com/v1', model: 'qwen-image-3.0-pro' }).shape, 'wan');
+  // 视频模型不认领：名字里有 wan 但没有 image。
+  assert.equal(resolveImageShape({ api: 'https://relay.example.com/v1', model: 'wan3.0-video' }).source, 'default');
+  // 显式值仍然压过模型名。
   assert.equal(
-    resolveImageShape({ api: 'https://relay.example.com/v1', model: 'wan2.7-image' }).shape,
+    resolveImageShape({ shape: 'openai', api: 'https://relay.example.com/v1', model: 'wan2.7-image' }).shape,
     'openai',
+  );
+  // 直连百炼原生地址的场景照旧由 host 认出来。
+  assert.equal(
+    resolveImageShape({ api: 'https://dashscope.aliyuncs.com/api/v1', model: 'some-new-image-model' }).source,
+    'host',
   );
 });
 
@@ -1007,7 +1158,7 @@ test('面板显式值和旧字段都压过模型名（用户说了算）', () =>
   assert.equal(upgraded.source, 'legacy');
   assert.equal(modelShapeHint('grok-imagine-image'), 'grok');
   assert.equal(modelShapeHint('gpt-image-2.6-flare'), 'openai');
-  assert.equal(modelShapeHint('qwen-image-3.0-pro'), '');
+  assert.equal(modelShapeHint('qwen-image-3.0-pro'), 'wan');
   assert.match(describeShape(upgraded, 'grok-imagine-image'), /旧的自拍字段/);
 });
 
