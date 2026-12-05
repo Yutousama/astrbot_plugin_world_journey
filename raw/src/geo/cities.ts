@@ -478,6 +478,40 @@ const SPOTS: Record<string, readonly string[]> = {
     '松山湖：湖面被绿道绕一圈，岸边成排的荔枝树和莞香树，远处是白色厂房和玻璃研发楼',
     '下坝坊（万江）：东江边一条旧村改的街区，青砖老屋改成酒吧和咖啡馆，晚上灯笼一串串挂在巷子上',
   ],
+  /*
+   * 宝鸡（2026-11-25，读者点名加城）。
+   *
+   * 古称陈仓、雍城，周秦发祥地、青铜器之乡。市区沿渭河谷地铺开，
+   * 青铜器博物院、石鼓阁、金台观、西府老街、陈仓老街与渭河公园都在城里；
+   * 法门寺在扶风县（约百公里）、太白山在眉县（约八十五公里）、关山草原在陇县，各单算大半天到一天。
+   * 暂无常规民航航班（凤翔军民合用机场在建），往来主要靠宝鸡南站高铁或从西安换乘。
+   */
+  baoji: [
+    '宝鸡青铜器博物院：中华石鼓园的半坡上，建筑做成高台门阙的样子，青灰石面压得很厚重；二楼的何尊里刻着最早的「中国」二字，旁边还有墙盘和逨盘',
+    '石鼓阁（中华石鼓园）：石鼓山顶五十六米高的仿秦汉高台楼阁，青瓦重檐外五内九，站到上层能一眼望穿渭河谷地和整座城区',
+    '金台观（金台区北坡）：元末明初道士张三丰修道的地方，顺着坡一层层砌着青砖道院和洞窟，三清殿和八卦亭压在高台上，能俯瞰经二路的老城',
+    '西府老街（金台区胜利塬）：青砖灰瓦的关中合院沿塬坡排开，木牌坊和油泼辣子作坊挨着门面，石板路两边都是西府手艺摊和小吃铺',
+    '陈仓老街（渭滨区）：紧挨着渭河滩和石鼓园，复建了一九四零年代宝鸡老火车站的站台与红砖机车房，铁轨、水塔和灯笼街连成一片',
+    '渭河公园：沿着穿城而过的渭河滩修成的十里绿带，滩涂上有垂柳、芦苇和亲水步道，傍晚满河堤都是散步和放风筝的本地人',
+    '法门寺（扶风县）：东距市区约一百公里、单算大半天，合十舍利塔立在宽阔广场尽头，珍宝馆里陈列着唐代地宫出土的鎏金茶具和丝织品',
+    '太白山国家森林公园（眉县）：秦岭主峰所在，距市区约八十五公里、单算一天，顺索道往上能看见冷杉林、石海和第四纪冰川遗迹，海拔三千多米山风很硬',
+    '关山草原（陇县）：距市区百余公里、单算一天，陇山深处的高山草甸缓坡连绵，木栅栏围着牧道，夏季满坡绿草和成群骏马',
+  ],
+  /*
+   * 当阳（2026-12-02，读者建议加在「襄阳 → 宜昌」线上）。
+   *
+   * 荆楚腹地县级市（宜昌代管），地处沮漳河流域、焦柳线当阳站可达，
+   * 无民航机场与客运码头；关陵（葬关羽身躯）、玉泉寺（含北宋十三层铁塔）与长坂坡都在境内。
+   */
+  dangyang: [
+    '关陵：城西关陵路上的帝王规制陵园，红墙黄瓦正殿前立着石坊与古柏，后院八角石栏围起关羽冢',
+    '玉泉寺：城西南玉泉山麓的千年古刹，山门外立着北宋生铁铸成的十三层铁塔，寺内古银杏合抱，大雄宝殿木构出檐深远',
+    '长坂坡公园：城中心长坂路上的三国古战场旧址，阶梯通上岗顶，石碑刻着「长坂雄风」，坡下古树围着亭台',
+    '百宝寨：城北与远安交界的丹霞山崖，赤红崖壁上凿出一排古代兵寨岩屋和木栈道，脚下贴着碧绿水面',
+    '沮河湿地公园：沮河穿城拐出的河滩绿道，灰石步道沿着堤岸铺开，两岸水杉和芦苇映着浅水',
+    '麦城遗址（两河镇）：城东南沮漳二水交汇处的夯土城垣残段，荒草和农田把旧城基围在当中',
+    '当阳市博物馆：长坂路上的仿古展馆，陈列着沮漳流域楚墓青铜器、汉代陶器和关公文化碑刻',
+  ],
 };
 
 /**
@@ -594,6 +628,8 @@ const PRICE_IDX: Record<string, number> = {
   eger: 1.2,
   shanwei: 0.9,
   changde: 0.85,
+  baoji: 0.8,
+  dangyang: 0.8,
 };
 
 const priceIdxOf = (id: string): number => PRICE_IDX[id] ?? 1;
@@ -768,6 +804,7 @@ const NIGHTS: Record<string, NightSpot> = {
   changde: '河街的灯笼全亮起来，坐穿紫河的夜游船从桥洞底下过，两岸的灯影打在水面上，船上有人在唱丝弦',
   xiaogan: '八点以后城站路大天桥底下的米酒馆还开着，一碗糊汤米酒配两根油条；体育路董永美食城的摊位亮到十点，澴河堤上的灯也跟着亮',
   dongguan: '九点以后莞城新光明市场整层开市，烧鹅濑、牛杂、卜卜贝挤在一条通道里，塑料凳摆到楼梯口；万江下坝坊的灯笼也在这时候全亮',
+  baoji: '天黑以后陈仓老街的灯笼和站台灯全亮起来，经二路周边支起一排夜市摊，擀面皮、烤面筋和炒凉粉的炭火味顺着街飘',
 };
 
 /** 当地在某个月才有的事。表里没有 = 这地方没什么季节性的东西，不排。 */
@@ -996,6 +1033,8 @@ const FOODS: Record<string, readonly string[]> = {
   changde: ['常德牛肉米粉', '钵子菜', '酱板鸭', '擂茶', '鸭霸王'],
   xiaogan: ['孝感米酒', '孝感麻糖', '云梦鱼面', '安陆白花菜', '汉川荷月', '汉川藕带', '应城扒肉', '大悟臭豆腐'],
   dongguan: ['烧鹅濑粉', '道滘肉丸粥', '冼沙鱼丸', '塘厦碌鹅', '糖不甩', '道滘裹蒸粽', '白沙油鸭'],
+  baoji: ['岐山臊子面', '宝鸡擀面皮', '凤翔腊驴肉', '岐山臊子排骨', '豆花泡馍', '千阳羊杂汤', '西府蒸碗', '岐山醋粉', '宝鸡茶酥', '宝鸡搅团'],
+  dangyang: ['郭场鸡', '米豆腐', '河溶早酒', '顶顶糕', '踏豆饼', '长坂坡炒花饭'],
 };
 
 const LORE: Record<string, string> = {
@@ -1061,6 +1100,8 @@ const LORE: Record<string, string> = {
   changde: '刘禹锡被贬到这里当司马，一待十年，竹枝词就是在这段日子里写的；他住的那间陋室在沅江边上',
   xiaogan: '东汉董永卖身葬父、孝行感天，地名就从这儿来；南朝宋置孝昌县，五代后唐避讳改成孝感。二十四孝里董永行孝、黄香扇枕、孟宗哭竹三个故事都发生在这片地方',
   dongguan: '南朝梁时置县，因地处广州之东、境内盛产莞草得名；莞草晒干能编席，明清时这一带的席子顺着东江卖到广州',
+  baoji: '古称陈仓、雍城，周秦文明发祥地，韩信「明修栈道，暗度陈仓」说的就是这里；唐至德二年因鸡峰山石鸡啼鸣之瑞改称宝鸡',
+  dangyang: '汉置当阳县，三国长坂坡之战与关羽身葬于此，「头枕洛阳、身卧当阳」的关陵与北宋玉泉铁塔都在城边',
 };
 
 /**
@@ -1151,6 +1192,8 @@ export const FEATURES: Record<string, CityFeature> = {
   zhengzhou2: {},
   xiaogan: { flower: '桃花', landmark: '董永公园', food: '孝感米酒' },
   dongguan: { flower: '玉兰', landmark: '黄旗山', food: '烧鹅濑粉' },
+  baoji: { flower: '西府海棠', landmark: '宝鸡青铜器博物院', food: '岐山臊子面' },
+  dangyang: { landmark: '关陵', food: '郭场鸡' },
 };
 
 /** 拿一座城的三样招牌。没有就返回空对象 —— 调用方自己决定还显不显示。 */
@@ -1551,6 +1594,12 @@ const FESTIVALS: Record<string, readonly Festival[]> = {
     { name: '茶园游会（茶山东岳庙会）', months: [4, 5], what: '农历三月廿五到廿八，东岳大帝的神像从庙里抬出来，青壮年抬着跑过茶山各村坊，后面跟着舞龙舞狮和扮成故事的孩童，晚上搭棚唱粤剧，家家请亲戚来看' },
     { name: '东莞龙舟月', months: [5, 6], what: '农历五月各镇轮着「招景」，河涌里龙舟一条接一条划过去，两岸站满人；万江、中堂的龙舟饭摆在村口，糯米饭里拌着虾米腊肉' },
   ],
+  baoji: [
+    { name: '西府社火', months: [1, 2, 3], what: '正月里陇县、凤翔一带的社火队走街串巷，高芯、马社火和脸谱彩车排成长队，锣鼓从早响到下午' },
+  ],
+  dangyang: [
+    { name: '关陵庙会', months: [9, 10], what: '秋祭礼乐、八佾舞与古风市集，关陵路一带锣鼓香火不断' },
+  ],
 };
 
 /**
@@ -1722,6 +1771,7 @@ const SHOWS: Record<string, readonly string[]> = {
   ],
   xiaogan: ['孝感大剧院：孝南区复兴大道文化中心，保利运营，大剧场、音乐厅、多功能厅三个厅，话剧、舞剧、音乐会和非遗皮影轮着演'],
   dongguan: ['东莞玉兰大剧院：南城鸿福路，歌剧厅和试验剧场两个厅，话剧、舞剧和音乐会轮着演'],
+  baoji: ['宝鸡大剧院：渭滨区滨河大道，大剧场和音乐厅轮着排秦腔、话剧、舞剧和交响乐'],
 };
 
 
@@ -2016,6 +2066,8 @@ export const VISTA: Record<string, string> = {
   changde: '沅江从城心横过，香樟把主街遮得只剩碎光，青砖封火墙的老屋在湿气里泛潮',
   xiaogan: '澴河从城南绕过，槐荫大道的法桐在头顶合拢，路口立着孝文化雕塑',
   dongguan: '东江贴着城北流，振华路的骑楼柱刷成灰白，榕树气根垂到地面，远处平顶厂房连成一片',
+  baoji: '渭河从关中平原西端横过，南面横着秦岭青灰山脊，老街砖墙配关中灰瓦，街角常有海棠和国槐',
+  dangyang: '沮漳平川低丘起伏，青灰屋瓦与赤红丹霞山色相接，老街行道树密，城郊稻田水网连片',
 };
 
 /** 查一个城市的视觉锚点。没有就返回空串 —— 调用方按"只有地名"处理，不编。 */
@@ -2446,6 +2498,15 @@ const SPOT_LOOK: Record<string, Record<string, string>> = {
     '可园': '青砖围墙内一池水，曲廊贴着水面折行，四层邀山阁立在园北角，满洲窗和木雕花罩嵌在厅堂上',
     '榴花公园（东城）': '铜岭上一座八角七层砖塔，塔身青砖灰缝，塔下石阶、纪念亭和一方黑石碑',
   },
+  baoji: {
+    '宝鸡青铜器博物院': '半坡上的高台门阙式青灰石材建筑，宽阔台阶通向正门，展厅暖光下陈列着斑驳绿锈的商周青铜礼器',
+    '石鼓阁（中华石鼓园）': '山顶五十六点九米高的仿秦汉重檐高台楼阁，深灰青瓦挑檐与夯土色台基，站上回廊可望见渭河与市区',
+    '法门寺（扶风县）': '宽阔石板大道尽头立着高耸的合十舍利塔，塔身浅褐与金铜双掌合十造型，两侧松柏成行',
+  },
+  dangyang: {
+    '关陵': '红墙黄瓦的帝陵规制殿宇，石坊与古柏立在神道两侧，正殿后是八角石栏围起的土冢',
+    '玉泉寺': '山门外一座深褐色北宋生铁十三层八角铁塔，寺内青瓦重檐大殿旁立着合抱古银杏',
+  },
 };
 
 /**
@@ -2466,6 +2527,7 @@ export const CITIES: readonly City[] = [
   C('yanan', '延安', '陕西', 36.5853, 109.4898, ['黄土', '近代史', '窑洞']),
   // 华山单列成一座城：它的行程节奏跟西安完全不是一回事（要住山上）。
   C('huashan', '华山', '陕西', 34.4833, 110.0833, ['山', '日出', '徒步'], { air: false, port: false }),
+  C('baoji', '宝鸡', '陕西', 34.3619, 107.2373, ['青铜器', '面食', '秦岭', '周秦'], { air: false, port: false }),
   C('tianshui', '天水', '甘肃', 34.5809, 105.7249, ['石窟', '古城', '西北'], { air: false }),
   C('zhangye', '张掖', '甘肃', 38.9257, 100.4498, ['丹霞', '河西走廊', '戈壁']),
   C('jiayuguan', '嘉峪关', '甘肃', 39.7729, 98.2891, ['关城', '戈壁', '长城']),
@@ -2543,6 +2605,7 @@ export const CITIES: readonly City[] = [
   C('xiaogan', '孝感', '湖北', 30.9246, 113.9167, ['孝文化', '米酒', '麻糖', '澴河', '温泉'],
     { air: false },),
   C('yichang', '宜昌', '湖北', 30.6919, 111.2865, ['三峡', '长江', '水电'], { port: true }),
+  C('dangyang', '当阳', '湖北', 30.8208, 111.7892, ['三国', '关陵', '玉泉山', '沮漳'], { air: false, port: false }),
   C('xiangyang', '襄阳', '湖北', 32.0090, 112.1226, ['古城', '三国', '汉江'], { port: true }),
   C('changsha', '长沙', '湖南', 28.2282, 112.9388, ['辣', '夜市', '娱乐'], { port: true }),
   C('zhangjiajie', '张家界', '湖南', 29.1274, 110.4794, ['山', '石柱', '云雾'], { port: false }),
@@ -2906,6 +2969,128 @@ export function cityById(id: string): City | null {
   return null;
 }
 
+/**
+ * 这个名字是不是某座城里的一个地方？是就返回那座城。
+ *
+ * ## 为什么要有这一条（2026-11-25 读者来信）
+ *
+ * 「鲸鲸想去涠洲岛，但是被买船票拦住了」。查下来涠洲岛**根本不是一座城** ——
+ * 它在 `beihai` 的 `SPOTS` 里，是北海的一个地方。`journey_go_to('涠洲岛')`
+ * 走 `cityByName` 直接判「城市表里没有」，而她那边正在说「去买张船票」，
+ * 于是用户看到的是「想上岛，被船票拦住」—— 一个不存在的问题。
+ *
+ * 景点名当目的地这件事不会少（「去迪士尼」「去西湖」「去兵马俑」都是这么说的），
+ * 所以这里做一条反查：**景点 → 它所属的城**。
+ *
+ * 匹配只认两种：完全相同，或者输入里包含景点名（「北海涠洲岛」）。
+ * **反过来不做**（景点名包含输入）—— 那样「老街」「古城」会命中一大片，
+ * 把「哪个城都能去」这种错误答案伪装成正确答案。
+ */
+export function cityOfSpot(name: string): City | null {
+  const want = String(name || '').trim();
+  if (want.length < 2) return null;
+  let best: { id: string; spot: string } | null = null;
+  for (const [id, spots] of Object.entries(SPOTS)) {
+    for (const rawSpot of spots) {
+      const head = rawSpot.split(/[：:]/)[0].trim();
+      const bare = head.replace(/[（(][^）)]+[）)]\s*$/, '').trim();
+      for (const spot of new Set([head, bare])) {
+        if (spot.length < 2) continue;
+        if (want !== spot && !want.includes(spot)) continue;
+        /* 命中多个就取更长的那个：「西湖」和「西湖音乐喷泉」同时命中时，后者更具体。 */
+        if (!best || spot.length > best.spot.length) best = { id, spot };
+      }
+    }
+  }
+  return best ? cityById(best.id) : null;
+}
+
+/**
+ * 只能坐船去的地方（2026-11-25）。
+ *
+ * ## 为什么要有这张表
+ *
+ * 市内交通是按**距离**挑方式的（`inCityMode`：一公里走路、三公里骑车、九公里以上公交或打车）。
+ * 而 `act()` 里的距离是**种子生成的假数**（1.2–12 公里）—— 于是「去涠洲岛」会变成
+ * 「坐地铁去涠洲岛」，去鼓浪屿也可能「骑共享单车去」。岛和陆之间没有桥的时候，
+ * 这句话一眼就是假的。读者来信问的就是这个：「要坐船去但是没有船」。
+ *
+ * ## 为什么不按名字猜
+ *
+ * 「名字带岛就要坐船」会大面积误判：橘子洲有桥、太阳岛有桥有缆车、江心屿有桥、
+ * 养马岛有跨海大桥、东海岛有海堤、淇澳岛有桥、棕榈岛有地铁 —— 这些都写在表里的
+ * `SPOTS` 里，全都会被猜错。所以这里**一条条列**，只收真正没有陆路的那种。
+ *
+ * ## 价格
+ *
+ * 往返票，按航程分三档（查的是常见价位区间，取中位）：
+ * `short` 35 元 / 15 分钟（鼓浪屿、刘公岛、旗津、南丫岛这类城市近岛）；
+ * `mid` 80 元 / 55 分钟（涠洲岛、长岛、东澳岛这类要出海的）；
+ * `long` 140 元 / 100 分钟（东极岛、嵊泗、外伶仃这类远岛）。
+ *
+ * **船票不按「今天舍不舍得花钱」打折** —— 没有别的走法，省不下来。
+ */
+export type FerryTier = 'short' | 'mid' | 'long';
+
+export const FERRY_PLAN: Record<FerryTier, { price: number; min: number }> = {
+  short: { price: 35, min: 15 },
+  mid: { price: 80, min: 55 },
+  long: { price: 140, min: 100 },
+};
+
+/**
+ * 景点 → 它在哪座城、要多远的船。
+ *
+ * 匹配用「景点名包含这里写的名字」—— 数据里的景点名有时带后缀
+ * （「海驴岛（4—10 月海上游，冬季停航）」「观音湖（孝昌小悟）：…」），
+ * 所以这里只写名字本体。
+ */
+const FERRY_SPOTS: ReadonlyArray<readonly [string, string, FerryTier]> = [
+  ['beihai', '涠洲岛', 'mid'],
+  ['xiamen', '鼓浪屿', 'short'],
+  ['zhoushan', '东极岛', 'long'],
+  ['zhoushan', '桃花岛', 'mid'],
+  ['zhoushan', '嵊泗列岛', 'long'],
+  ['yantai', '长岛', 'mid'],
+  ['weihai', '刘公岛', 'short'],
+  ['weihai', '海驴岛', 'mid'],
+  ['zhuhai', '外伶仃岛', 'long'],
+  ['zhuhai', '东澳岛', 'mid'],
+  ['zhanjiang', '硇洲岛', 'mid'],
+  ['zhanjiang', '特呈岛', 'short'],
+  ['sanya', '蜈支洲岛', 'short'],
+  ['sanya', '西岛', 'short'],
+  ['xianggang', '南丫岛', 'short'],
+  ['gaoxiong', '旗津岛', 'short'],
+  ['shanwei', '龟龄岛', 'mid'],
+  ['xiaogan', '观音湖', 'short'],
+  ['sanfrancisco', '恶魔岛', 'short'],
+  ['cancun', '女人岛', 'mid'],
+  ['auckland', '火山岛', 'short'],
+  ['auckland', '怀赫科岛', 'mid'],
+  ['toronto', '湖心岛', 'short'],
+  ['ushuaia', '企鹅岛', 'mid'],
+  ['marseille', '伊夫堡', 'mid'],
+  ['avignon', '巴尔特拉斯岛', 'short'],
+];
+
+/**
+ * 去这个地方是不是只能坐船。是就返回票价与航程，不是返回 null。
+ *
+ * 传进来的是**景点名**（`act()` 里那个 `spot`），不是城市 ——
+ * 同一座城里有的地方要船、有的不要（厦门：鼓浪屿要，环岛路不要）。
+ */
+export function ferryTo(cityId: string, spot: string): { price: number; min: number; tier: FerryTier } | null {
+  const name = String(spot || '');
+  if (!cityId || !name) return null;
+  for (const [id, key, tier] of FERRY_SPOTS) {
+    if (id !== cityId) continue;
+    if (!name.includes(key)) continue;
+    return { ...FERRY_PLAN[tier], tier };
+  }
+  return null;
+}
+
 /** 按名字找。中文名优先，其次英文 id。找不到返回 null。 */
 export function cityByName(name: string): City | null {
   const key = name.trim();
@@ -2940,6 +3125,59 @@ export function cityByName(name: string): City | null {
     if (name === key || a.id === lower) return cityFromAlias(a);
   }
   return null;
+}
+
+import { climateOf } from './climate.ts';
+
+/** 城市画像原型：供跨扩展（如 life）按「类型 × 时节」做客观景物路由。 */
+export type CityArchetype =
+  | 'coastal'
+  | 'watertown'
+  | 'historic'
+  | 'mountain'
+  | 'plateau'
+  | 'metropolis'
+  | 'town';
+
+/** 气候带五档枚举：由 climateOf(city) 稳定映射。 */
+export type ClimateBand =
+  | 'humid_south'
+  | 'dry_north'
+  | 'highland'
+  | 'subtropical'
+  | 'temperate';
+
+const METROPOLIS_IDS = new Set([
+  'beijing', 'shanghai', 'guangzhou', 'shenzhen', 'hongkong', 'taipei', 'taibei',
+  'tokyo', 'osaka', 'seoul', 'singapore', 'bangkok', 'london', 'paris', 'newyork',
+  'losangeles', 'sanfrancisco', 'chicago', 'sydney', 'melbourne', 'toronto', 'berlin',
+  'amsterdam', 'milan', 'madrid', 'dubai',
+]);
+
+/** 推导城市画像原型（不依赖 port，避免内河码头城市被误判海滨）。 */
+export function cityArchetypeOf(city: City): CityArchetype {
+  const cli = climateOf(city);
+  const text = `${city.tags.join(' ')} ${VISTA[city.id] ?? ''}`;
+  const ter = terrainOf(city);
+  if (cli === 'plateau' || /高原|进藏|雪山/.test(text)) return 'plateau';
+  if (ter.sea) return 'coastal';
+  if (/水乡|江南|运河|乌篷|小桥流水/.test(text)) return 'watertown';
+  if (ter.mountain || /山城|峡谷|丹霞|山/.test(text)) return 'mountain';
+  if (/古都|古城|老城|中世纪|古建|城墙|石窟|壁画|遗址/.test(text)) return 'historic';
+  if (METROPOLIS_IDS.has(city.id) || (/高楼|都市|现代|金融/.test(text) && city.air && city.rail)) {
+    return 'metropolis';
+  }
+  return 'town';
+}
+
+/** 推导城市气候带枚举。 */
+export function climateBandOf(city: City): ClimateBand {
+  const cli = climateOf(city);
+  if (cli === 'plateau') return 'highland';
+  if (cli === 'dry-mild' || cli === 'dry-cold' || cli === 'cold') return 'dry_north';
+  if (cli === 'humid-hot' || cli === 'tropical') return 'subtropical';
+  if (cli === 'humid-mild') return 'humid_south';
+  return 'temperate';
 }
 
 /** 国内 / 国外。国外才有时差，也才需要护照这件事出现在叙事里。 */

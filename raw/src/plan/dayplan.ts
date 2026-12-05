@@ -10,7 +10,7 @@
  *   2. 晚 8 点后，**没有「只有夜里才能做的事」就回酒店**。
  *   3. 日出只能排在日出前 1-1.5 小时起（黄山夜爬就是这么来的），而且天亮得太晚的地方不排。
  */
-import { featureOf, nightIn, showsIn, type City } from '../geo/cities.ts';
+import { featureOf, nightIn, showsIn, type City, ferryTo } from '../geo/cities.ts';
 import { pilgrimAt, type Pilgrim } from '../geo/pilgrim.ts';
 import { localHour } from '../clock.ts';
 import { sunTimes, sunriseWorthIt } from '../geo/sky.ts';
@@ -50,9 +50,9 @@ export type BeatKind =
  * 说的都是**逛这件事本身**：走了一半、比想的大、人变多了、脚酸了。
  */
 const MID_LINES: readonly string[] = [
-  '还在{spot}，走了这么久才转过一半',
-  '{spot}比看着大，这会儿还在里头',
-  '还在{spot}，人比刚进来的时候多了',
+  '还在{spot}里慢慢转，走了这么久才逛过一半',
+  '{spot}比看着大得多，这会儿还在里头',
+  '还在{spot}，游人比刚进来那会儿多起来了',
   '在{spot}里绕到第二圈，脚有点酸',
 ];
 
@@ -89,6 +89,11 @@ export interface Beat {
    * 提示词那边单独拿这一条去说 —— 两边各用各的。
    */
   readonly pilgrim?: Pilgrim;
+  /** 本节点是否已因生理需求低被顺延过一次（防止连拍无限向后漂移）。 */
+  readonly careDeferred?: boolean;
+  /** 酒店夜间活动枚举（如 `bath` / `gym` / `pool`）及展示标签，供联动精准结算五维。 */
+  readonly hotelAction?: string;
+  readonly hotelLabel?: string;
 }
 
 /**
@@ -120,6 +125,7 @@ export const CAR_TIERS: Record<CarTier, {
   economy: { name: '小型车', price: 100, per: { oil: 0.5, ev: 0.1 }, feel: '排量小，市区代步够，上坡有点肉' },
   comfort: { name: '紧凑型轿车', price: 200, per: { oil: 0.7, ev: 0.15 }, feel: '空间够用，跑一天不累' },
   luxury: { name: '大一点的 SUV', price: 450, per: { oil: 1.1, ev: 0.25 }, feel: '坐姿高、视野好，停车费劲' },
+  camper: { name: '房车', price: 680, per: { oil: 1.2, ev: 0.3 }, feel: '车住合一的旅居房车，车内自带便携灶台和星空卧铺，晚上可驻营地过夜省房费' },
 };
 
 export interface DayCommute {
@@ -794,6 +800,8 @@ const NOT_BREAKFAST =
   /宴|火锅|水席|啤酒|葡萄酒|威士忌|伏特加|清酒|烧酒|白酒|烤鸭|烤全羊|烤肉|烧鹅|烧腊|叉烧|刺身|生蚝|牛排|steak|猪肘|拼盘|青口锅|干锅|焖锅|地锅|石锅|汤锅|三下锅|一品锅|浑锅|大盘鸡|锅包肉/i;
 
 const round15 = (h: number): number => Math.round(h * 4) / 4;
+/** 分钟级取整（用于城内通勤起止时刻，避免短途出行被 15 分钟分桶吞成 0 分钟瞬移）。 */
+const roundMin = (h: number): number => Math.round(h * 60) / 60;
 
 /**
  * 白天去哪儿。
@@ -1010,7 +1018,7 @@ export function planDay(args: {
     until?: number,
   ): void => {
     beats.push({
-      at: round15(at), kind, what,
+      at: kind === 'commute' ? roundMin(at) : round15(at), kind, what,
       ...(pilgrim ? { pilgrim } : {}),
       ...(spot ? { spot } : {}),
       ...(until ? { until: round15(until) } : {}),
@@ -1312,12 +1320,19 @@ export function planDay(args: {
       playLine(city.id, () => (hashOf(`${city.id}${dateKey}night`) % 997) / 997)
         || nightIn(city, Number(dateKey.slice(5, 7)))
         || '',
+      lodging.kind,
+      city,
     );
     if (!eve) return;
     if (eve.price > 0) extraItems.push(eve.item);
     extraCost += eve.price;
     /* 22:00 之前收摊：22:30 还去健身房，比不写更假。 */
-    push(Math.min(at + 0.75, 22), 'hotel', withMate(eve.text));
+    beats.push({
+      at: round15(Math.min(at + 0.75, 22)),
+      kind: 'hotel',
+      what: withMate(eve.text),
+      ...(eve.what ? { hotelAction: eve.what, hotelLabel: eve.item } : {}),
+    });
   };
 
   const act = (at: number, what: string, spot: string, span?: number): void => {
@@ -1345,10 +1360,33 @@ export function planDay(args: {
      * 时长按自驾那套算（`km * 1.6 + 5` 分钟）：包车也是四个轮子走城市道路，
      * 跟公交地铁的时刻表无关。**费用不记** —— 已经在订单里付过了。
      */
-    if (args.charter) {
+    /*
+     * **只能坐船去的地方**（2026-11-25，读者来信「要坐船去但是没有船」）。
+     *
+     * 这一支必须排在包车和自驾**前面**：有车也开不上岛，问「开什么车去」本身就不对。
+     * 距离那一套（`km` 是种子生成的假数）在这条路上完全用不上 —— 航程由档位给。
+     * 船票也不看「今天舍不舍得花钱」：没有别的走法，省不下来。
+     */
+    const actAt = round15(at);
+    const pushCommuteBefore = (travelMin: number, text: string): void => {
+      const safeMin = Math.max(6, Math.round(travelMin));
+      const startAt = Math.max(0, roundMin(actAt - safeMin / 60));
+      const finalAt = startAt < actAt ? startAt : Math.max(0, roundMin(actAt - 5 / 60));
+      push(finalAt, 'commute', text);
+    };
+    const ferry = ferryTo(city.id, spot);
+    if (ferry) {
+      trips += 1;
+      tripCost += ferry.price;
+      modes.add('渡船');
+      pushCommuteBefore(
+        Math.max(10, ferry.min),
+        `坐渡船去${spot}（往返 ${ferry.price} 元，单程约 ${ferry.min} 分钟）`,
+      );
+    } else if (args.charter) {
       trips += 1;
       modes.add('包车');
-      push(Math.max(0, at - (km * 1.6 + 5) / 60), 'commute', `坐包车去${spot}`);
+      pushCommuteBefore(Math.max(8, km * 1.6 + 5), `坐包车去${spot}`);
     } else if (args.car) {
       /*
        * 有车就开车。油钱按公里算，**停车只在景点收**（2026-11-06 Mr.Q 指出的）：
@@ -1365,16 +1403,14 @@ export function planDay(args: {
       tripCost += fuel + park;
       parkCost += park;
       modes.add(`自驾（${CAR_TIERS[args.car.tier ?? 'comfort'].name}）`);
-      push(Math.max(0, at - (km * 1.6 + 5) / 60), 'commute', `开车去${spot}`);
+      pushCommuteBefore(Math.max(8, km * 1.6 + 5), `开车去${spot}`);
     } else {
       const ride = inCityMode(km, hasMetro, rnd, !args.noTaxi);
       trips += 1;
       tripCost += ride.price;
-      if (ride.name !== '走路') {
-        modes.add(ride.name);
-        // 在路上那一段：时刻 = 到达时刻减去路上花的时间，读起来才「先走再玩」。
-        push(Math.max(0, at - ride.min / 60), 'commute', `${ride.verb}${spot}`);
-      }
+      modes.add(ride.name);
+      // 走路、骑车、公交、地铁、打车一律落真实分钟级通勤段，绝不跳过或压成 0 分钟瞬移。
+      pushCommuteBefore(ride.min, `${ride.verb}${spot}`);
     }
     /*
      * ## 交通三选一之后，一律走到这儿 —— 不许 return（2026-11-12）
@@ -1406,7 +1442,12 @@ export function planDay(args: {
      * 挂在 `act` 里而不是 `commute` 里：讲解和观光车是**景点内**的消费，
      * 跟怎么来的没有关系。她也不是每次都买 —— 余钱紧就自己走。
      */
-    const extra = pickSpotExtra(spot, kmSeed, (args.spotRideOk ?? richThisDay) || Boolean(args.lowEnergy && (args.spotRideOk ?? true)));
+    const extra = pickSpotExtra(
+      spot,
+      kmSeed,
+      (args.spotRideOk ?? richThisDay) || Boolean(args.lowEnergy && (args.spotRideOk ?? true)),
+      { city, wet },
+    );
     if (extra) {
       extraItems.push(extra.item);
       extraCost += extra.price;
@@ -1435,7 +1476,7 @@ export function planDay(args: {
        * 没有代步选项时**什么都不写**：城里大半景点本来就只能走，
        * 每个景点补一句「车进不来」就是凑字数，一天两句，比不写还烦。
        */
-      const rideOpts = spotRideOptions(spot).filter((o) => o.how !== 'walk' && o.how !== 'guide');
+      const rideOpts = spotRideOptions(spot, { city, wet }).filter((o) => o.how !== 'walk' && o.how !== 'guide');
       if (rideOpts.length) {
         push(at + 0.2, 'beat', args.highFitness
           ? `这儿能坐${rideOpts.map((o) => o.label).join('、')}，想省点脚力可以坐一段。`
@@ -1500,7 +1541,20 @@ export function planDay(args: {
     const a1 = spotText(city, 1, dayIdx);
     // 到达这件事由 `journey.arrive` 事件负责说，这里的 beat 不再重复它。
     // （2026-10-31 模拟里发现：两句「到 天水 了」连着出现，就是这里撞的。）
-    push(start, 'arrive', `走出站，${shapeWord(city)}`);
+    push(start, 'arrive', start < 6 ? `凌晨走出站，${shapeWord(city)}` : `走出站，${shapeWord(city)}`);
+
+    if (start < 6) {
+      // 凌晨到站：先去办入住倒头补觉，睡过白天，傍晚缓过来再出门吃晚饭。
+      // 不能调 `stayIn()`（at < 21 会触发 hotelEvening 把健身房/夜生活排在凌晨）。
+      push(start + 0.5, 'hotel', `凌晨到，先去办入住。住进${lodgingLabel(lodging)}。${lodging.feel}`);
+      push(Math.min(6.5, start + 1), 'sleep', '倒头补觉');
+      push(15, 'wake', '睡醒，缓过劲来');
+      push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
+      if (nightOption) push(20.25, 'night', nightLine(nightOption));
+      stayIn(nightOption ? 21.5 : 20, `回${lodgingLabel(lodging)}。`);
+      push(23, 'sleep', '睡');
+      return finish();
+    }
 
     if (start >= 20) {
       // 八点以后到，只够进房间。这一晚没有别的。
@@ -1683,25 +1737,25 @@ function inCityMode(
   /** 允许自己叫出租。第三方打车扩展在场时传 false —— 城里只能有一套车。 */
   allowTaxi = true,
 ): { name: string; price: number; min: number; verb: string } {
-  if (km <= 1.2) return { name: '走路', price: 0, min: km * 13, verb: '' };
+  if (km <= 1.2) return { name: '走路', price: 0, min: Math.max(6, Math.round(km * 13)), verb: '走着去' };
   if (km <= 3) {
     return rnd() < 0.5
-      ? { name: '共享单车', price: 1.5, min: km * 6, verb: '骑共享单车去' }
-      : { name: '电瓶车', price: 3, min: km * 4, verb: '扫了辆电瓶车去' };
+      ? { name: '共享单车', price: 1.5, min: Math.max(8, Math.round(km * 6)), verb: '骑共享单车去' }
+      : { name: '电瓶车', price: 3, min: Math.max(6, Math.round(km * 4)), verb: '扫了辆电瓶车去' };
   }
   if (km <= 9) {
     // 有地铁的城市，短途多半选地铁 —— 准点，不堵。
-    if (metro && rnd() < 0.45) return { name: '地铁', price: 4, min: km * 3 + 8, verb: '坐地铁去' };
-    return { name: '公交', price: 2, min: km * 4 + 10, verb: '坐公交去' };
+    if (metro && rnd() < 0.45) return { name: '地铁', price: 4, min: Math.max(12, Math.round(km * 3 + 8)), verb: '坐地铁去' };
+    return { name: '公交', price: 2, min: Math.max(12, Math.round(km * 4 + 10)), verb: '坐公交去' };
   }
   /*
    * 远途本来是「四成打车、六成公交」。不让自己叫车时只剩公交 ——
    * 不能拿「走路」顶上：十几公里走过去，作息表整段是假的。
    */
-  if (!allowTaxi) return { name: '公交', price: 2, min: km * 4 + 10, verb: '坐公交去' };
+  if (!allowTaxi) return { name: '公交', price: 2, min: Math.max(12, Math.round(km * 4 + 10)), verb: '坐公交去' };
   return rnd() < 0.4
-    ? { name: '出租', price: Math.round(12 + km * 2.4), min: km * 2.2 + 3, verb: '打车去' }
-    : { name: '公交', price: 2, min: km * 4 + 10, verb: '坐公交去' };
+    ? { name: '出租', price: Math.round(12 + km * 2.4), min: Math.max(8, Math.round(km * 2.2 + 3)), verb: '打车去' }
+    : { name: '公交', price: 2, min: Math.max(12, Math.round(km * 4 + 10)), verb: '坐公交去' };
 }
 
 /**
@@ -1745,13 +1799,13 @@ function sunriseIsPlausible(city: City): boolean {
 /** 「到了这儿是什么感觉」—— 供给事实，不是台词。 */
 function shapeWord(city: City): string {
   const t = city.tags;
-  if (t.includes('海') || t.includes('海岛')) return '空气里有咸味';
-  if (t.includes('高原')) return '呼吸比平时费一点劲';
-  if (t.includes('沙漠') || t.includes('戈壁')) return '干，嘴唇立刻就感觉得到';
-  if (t.includes('山') || t.includes('峡谷')) return '四周一下就变窄了';
-  if (t.includes('草原')) return '视野一下变得很大';
-  if (t.includes('古城') || t.includes('古都')) return '脚下的地换了颜色';
-  return '走出站的时候风的方向变了';
+  if (t.includes('海') || t.includes('海岛')) return '风里带着淡淡的咸湿气息';
+  if (t.includes('高原')) return '空气清冽，呼吸比平时略费些劲';
+  if (t.includes('沙漠') || t.includes('戈壁')) return '空气干爽，风里带着西北特有的燥意';
+  if (t.includes('山') || t.includes('峡谷')) return '四周山影合拢，视野一下收窄了';
+  if (t.includes('草原')) return '天幕压低，眼前的视野一下敞开了';
+  if (t.includes('古城') || t.includes('古都')) return '脚下的石板和街巷一下换了旧模样';
+  return '出站时的风向和先前那座城不一样了';
 }
 
 /** 3.5 → 「三点半」。用在事实描述里，避免出现「03:30」这种机器读数。 */

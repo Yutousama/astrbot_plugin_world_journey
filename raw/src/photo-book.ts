@@ -17,7 +17,7 @@
  * 之后所有城市都没有照片。所以用的是**她那里的日期**。
  */
 import {
-  existsSync, mkdirSync, readFileSync, renameSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 
@@ -45,15 +45,30 @@ export interface PhotoRecord {
    * 前端见到空串就说明这张拍得早、没留下提示词。
    */
   readonly prompt?: string;
+  /**
+   * 生成这张时用到的参考图**名单**（文件名，不含目录）。
+   *
+   * 存名单而不是"当前配置"：重拍要复现同一张脸。要是重拍时临时去读现在的
+   * 图鉴配置，用户中途换过参考图，出来的就是另一个人，而相册里还显示同一张。
+   *
+   * 老记录没有这一格，读出来是 undefined —— 按「没有参考图」处理。
+   */
+  readonly refs?: string[];
 }
 
 export class PhotoBook {
   private readonly file: string;
   private items: PhotoRecord[] = [];
+  private gen = 0;
 
   constructor(private readonly dir: string) {
     this.file = join(dir, 'photos.json');
     this.load();
+  }
+
+  /** 当前图鉴代数（每次 clear() 自增，用于拦截在途生图跨清理写回）。 */
+  generation(): number {
+    return this.gen;
   }
 
   list(): readonly PhotoRecord[] {
@@ -69,9 +84,11 @@ export class PhotoBook {
     return this.items.some((p) => p.dateKey === dateKey && p.cityId === cityId);
   }
 
-  add(rec: PhotoRecord): void {
-    this.items = [rec, ...this.items];
-    this.save();
+  add(rec: PhotoRecord, replaceDay?: { dateKey: string; cityId: string }): void {
+    const rest = replaceDay
+      ? this.items.filter((p) => p.dateKey !== replaceDay.dateKey || p.cityId !== replaceDay.cityId)
+      : this.items;
+    this.commit([rec, ...rest]);
   }
 
   /**
@@ -86,10 +103,9 @@ export class PhotoBook {
    * 想彻底删就去媒体目录自己删 —— 面板只负责让它别碍眼。
    */
   remove(handle: string): boolean {
-    const before = this.items.length;
-    this.items = this.items.filter((p) => p.handle !== handle);
-    if (this.items.length === before) return false;
-    this.save();
+    const next = this.items.filter((p) => p.handle !== handle);
+    if (next.length === this.items.length) return false;
+    this.commit(next);
     return true;
   }
 
@@ -112,15 +128,14 @@ export class PhotoBook {
    * 最前面就是最新的），其余全删。这样不论新旧 handle 是否相同都收敛到一条。
    */
   replaceDay(dateKey: string, cityId: string, keepHandle: string): number {
-    const before = this.items.length;
     let kept = false;
-    this.items = this.items.filter((p) => {
+    const next = this.items.filter((p) => {
       if (p.dateKey !== dateKey || p.cityId !== cityId) return true;
       if (p.handle === keepHandle && !kept) { kept = true; return true; }
       return false;
     });
-    const removed = before - this.items.length;
-    if (removed) this.save();
+    const removed = this.items.length - next.length;
+    if (removed) this.commit(next);
     return removed;
   }
 
@@ -134,9 +149,17 @@ export class PhotoBook {
   update(handle: string, rec: PhotoRecord): boolean {
     const i = this.items.findIndex((p) => p.handle === handle);
     if (i < 0) return false;
-    this.items[i] = rec;
-    this.save();
+    const next = [...this.items];
+    next[i] = rec;
+    this.commit(next);
     return true;
+  }
+
+  /** 清空相册索引文件与内存列表（不吞删除异常，供宿主存储管理调用）。 */
+  clear(): void {
+    this.gen += 1;
+    if (existsSync(this.file)) unlinkSync(this.file);
+    this.items = [];
   }
 
   private load(): void {
@@ -166,6 +189,13 @@ export class PhotoBook {
            * 老记录没有这一格：留 undefined，不补空串（前端要能区分「没留下」和「被清空」）。
            */
           ...(typeof r.prompt === 'string' ? { prompt: r.prompt } : {}),
+          /*
+           * 参考图名单（2026-11-20 补）。**这里漏过一次**：`add()` 把 `refs` 写进了
+           * 磁盘，读回来时这份白名单没带它 —— 于是「重拍沿用当初那份名单」
+           * 只在同一次运行里成立，重启 Core 之后就退回当前配置，脸换了也不知道。
+           * 白名单重建的规矩：`PhotoRecord` 加一个字段，这里必须跟着加一行。
+           */
+          ...(Array.isArray(r.refs) ? { refs: r.refs.filter((x): x is string => typeof x === 'string') } : {}),
         }));
     } catch {
       // 坏了就当没有。照片簿丢一张索引，比让 World 起不来轻得多。
@@ -173,12 +203,22 @@ export class PhotoBook {
     }
   }
 
-  private save(): void {
+  /** 单次原子提交：写盘失败就恢复内存，不能留下「界面成功、重开丢失」的半状态。 */
+  private commit(next: PhotoRecord[]): void {
+    const before = this.items;
+    this.items = next;
     try {
-      mkdirSync(this.dir, { recursive: true });
-      const tmp = `${this.file}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ items: this.items }, null, 2), 'utf8');
-      renameSync(tmp, this.file);
-    } catch { /* 写不进去不影响旅行，下一张再试 */ }
+      this.save();
+    } catch (e) {
+      this.items = before;
+      throw e;
+    }
+  }
+
+  private save(): void {
+    mkdirSync(this.dir, { recursive: true });
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ items: this.items }, null, 2), 'utf8');
+    renameSync(tmp, this.file);
   }
 }

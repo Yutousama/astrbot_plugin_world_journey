@@ -30,9 +30,17 @@ const TEXT = {
     rideFare: '车费',
     ridePickup: '约 {n} 分钟后到',
     rideDropoff: '还有 {n}',
+    commuteTitle: '城内出行',
+    commuteLeft: '还有 {n} 分钟',
+    commuteTotal: '全程约 {n} 分钟',
+    commuteEta: '预计 {t} 到',
     tripDays: '第 {n} 天',
     visited: '去过 {n} 个地方',
     spent: '花销 {n}',
+    spentTreat: '你请客 {n}（不扣她钱包）',
+    spentSelf: '花她自己的钱 · 已花 {n}',
+    spentSelfZero: '花她自己的钱（已生效）',
+    payBlockedWarn: '「旅行花她的钱」已开，但「记花销」未开 —— 需在设置里同时打开「记花销」和「旅行花她的钱」，她才会按自己的经济情况决定出不出去并从钱包扣费。',
     budgetLeft: '预算还剩 {n}',
     diary: '日记 {n} 天',
     working: '打工',
@@ -78,10 +86,24 @@ const TEXT = {
     poolN: '今天一共 {n} 只',
     meetTitle: '碰面：和别人的鱼一起走一段',
     meetLead: '填一个公共地址，她到站会看一眼这一带还有谁；想找人一起走，跟她说一声就行。',
-    meetHint: '下面这个是我这边一直开着的，填进设置里的「碰面地址」就能用：',
+    meetHint: '下面这个是我这边一直开着的，填进设置里的「Hub 总服地址」就能用（老服兼容地址也继续支持）：',
     meetCopy: '复制地址',
+    meetFill: '一键填入总服',
+    meetFilling: '写入中…',
+    meetFilled: '已填入 ✓',
+    meetFillErr: '当前宿主不支持一键写入，请先点「复制地址」后去设置页粘贴',
     nearbyNone: '这段时间没别人',
+    nearbyWas: '今天来过 {n} 只，这会儿没碰上',
     nearbyOffline: '碰面服务器没连上',
+    nearbyBroken: '碰面地址读不成（{why}），去设置里改一下',
+    meetNote: '碰面',
+    hubLabel: '总服',
+    hubValue: 'Hub v1 共享身份（{id}）',
+    hubConnecting: 'Hub 总服连接中…',
+    hubOffline: 'Hub 总服没连上',
+    hubBroken: '总服地址读不成（{why}），去设置里改一下',
+    alertTitle: '联机报错',
+    hubAuthBad: '身份异常（见上方提示）',
     nearbyN: '{n} 个也在这一带',
     invites: '找伴',
     invitesN: '{n} 个在找伴',
@@ -113,6 +135,29 @@ const TEXT = {
     albumTitle: '她拍的',
     albumEmpty: '还没有照片。配好生图接口之后，她出去逛会顺手拍一张。',
     albumHint: '一天一张，拍的是风景，不是她自己。',
+    /*
+     * 同一天拍多张要不要全留着（2026-11-20，读者报的）。
+     *
+     * 原来补拍是「同城同日只留一条」，旧那张虽然还在磁盘上，相册里却看不到了。
+     * 开关放在相册页第一屏 —— 人是在这里发现「我早上拍的没了」的，
+     * 让他再翻进设置去找，等于没提供。
+     */
+    albumKeepAll: '同一天拍的都留着',
+    albumKeepAllHint: '关着：同一天同一座城只留最新那张（旧图还在磁盘上，只是相册里看不到）。开着：补一张就多一张，谁也不挤谁。',
+    albumKeepAllFail: '这个开关没存上：',
+    /*
+     * 点开看大图（2026-11-21，读者来信：「在这个界面做一个一键放大……有时候复制原图
+     * 路径后打开是一堆桌面的截屏」）。
+     *
+     * 原来相册这一页只能看 168px 的缩略图，想看原图只有两条路：点开「提示词」看文字，
+     * 或者去媒体目录里翻 —— 而那个目录是宿主的媒体库，混着别的截图。
+     */
+    albumZoomHint: '点一下看大图',
+    albumZoomClose: '关闭',
+    albumPrev: '上一张',
+    albumNext: '下一张',
+    albumZoomCount: '张',
+    photoDirNote: '这个目录是宿主的媒体库，里面还混着别的图。只想看这一张，直接点照片放大。',
     albumIntro: '这些是她在路上拍的。每张下面留着生成它用的那段提示词 —— 不满意就展开改，改完点那个按钮重拍这一张。重拍出来的是新图，旧的那份还留在磁盘上（月报可能正引用着它）。',
     albumPrompt: '提示词',
     albumPromptEmpty: '这张拍得早，没留下提示词。',
@@ -162,6 +207,8 @@ const TEXT = {
     diaryHint: '她每天写的那几段。左边选一天，右边读。',
     diaryEmpty: '还没有日记。她出门之后每天会写一段。',
     diaryFail: '读不出日记。看下面那个目录是不是还在。',
+    diaryOn: '旅行日记：已开启',
+    diaryOff: '旅行日记：已关闭',
     photoDir: '原图在这',
     copyPath: '复制路径',
     copied: '已复制',
@@ -197,6 +244,40 @@ const TEXT = {
     fbCopied: '地址已复制',
     fbWhy: '按钮会把整封信复制下来 —— 收件人、主题、正文都在，粘到邮件里发出去就行。',
     fbWhere: '想加的地点写成「城市 + 地方名 + 一句为什么」就够了。',
+    fbGroupLead: 'QQ 群：',
+    fbGroupTip: '复制群号',
+
+    /* ---- 邀约页 ---- */
+    inviteTitle: '邀约',
+    inviteHint: '发一条找伴的邀请：去哪、在哪汇合、待几天。发出去只挂 24 小时，全服的鱼都看得见 —— 谁的鱼正好也想往那个方向，就可能来应。',
+    inviteTo: '去哪',
+    inviteToHint: '城市名，例如 拉萨',
+    inviteMeet: '在哪汇合',
+    inviteMeetHint: '留空 = 她脚下这座城；填别的城就是先见面再一起走',
+    inviteDays: '待几天',
+    inviteHow: '怎么去',
+    inviteHowHint: '只列这条路上真有的方式。选中的会一起发出去，对方看得见她打算怎么走；票各买各的',
+    inviteNote: '一句话',
+    inviteNoteHint: '留空也行',
+    invitePost: '发布邀约',
+    invitePosting: '发布中…',
+    invitePlanTitle: '这一趟怎么走',
+    invitePlanIdle: '填个目的地，这边把两段路算出来。',
+    inviteSpotAt: '「{v}」是{n}的一个地方',
+    inviteNoModes: '没有能走的方式',
+    inviteKm: '公里',
+    inviteBoardTitle: '现在挂着的邀约',
+    inviteBoardHint: '全服都看得见，最新的在前，最多六条。接不接由她自己判断 —— 这一页只给她看',
+    inviteBoardEmpty: '这会儿全服没有能接的邀约。自己走就行，这很正常。',
+    invitePool: '公共池 {n} 条鱼',
+    inviteMine: '她发出去被接过 {n} 次',
+    inviteTaken: '已经接过',
+    inviteMeetAt: '在 {n} 碰头',
+    inviteDaysUnit: '天',
+    inviteVia: '怎么去',
+    inviteFrom: '从 {n} 出发',
+    inviteNear: '就在她这儿',
+    inviteGoSee: '去聊天里让她接',
   },
   en: {
     eyebrow: 'Right now',
@@ -219,9 +300,17 @@ const TEXT = {
     rideFare: 'fare',
     ridePickup: 'pickup in {n} min',
     rideDropoff: '{n} min to go',
+    commuteTitle: 'In-city transit',
+    commuteLeft: '{n} min left',
+    commuteTotal: '~{n} min trip',
+    commuteEta: 'ETA {t}',
     tripDays: 'Day {n}',
     visited: '{n} places visited',
     spent: 'spent {n}',
+    spentTreat: 'on you {n}',
+    spentSelf: 'her wallet · spent {n}',
+    spentSelfZero: 'her wallet (active)',
+    payBlockedWarn: 'Pay-from-life is on, but Track Spending is off — turn on both so she checks her own balance before departing.',
     budgetLeft: '{n} of budget left',
     diary: '{n} diary days',
     working: 'Working',
@@ -257,10 +346,24 @@ const TEXT = {
     poolN: '{n} pets today',
     meetTitle: 'Meet up: travel a stretch with someone else\'s pet',
     meetLead: 'Add a public server and she will see who is around when she arrives; to travel together, just tell her.',
-    meetHint: 'This one is always on — paste it into the "meet server" setting:',
+    meetHint: 'This one is always on — paste it into the "Hub URL" setting (legacy meet URL also supported):',
     meetCopy: 'Copy address',
+    meetFill: 'Fill hub URL',
+    meetFilling: 'Saving…',
+    meetFilled: 'Saved ✓',
+    meetFillErr: 'One-click fill unsupported here — copy and paste in Settings',
     nearbyNone: 'nobody else right now',
+    nearbyWas: '{n} passed through today, none around now',
     nearbyOffline: 'meet server unreachable',
+    nearbyBroken: 'meet address unreadable ({why}) — fix it in settings',
+    meetNote: 'meet',
+    hubLabel: 'Hub',
+    hubValue: 'Hub v1 shared identity ({id})',
+    hubConnecting: 'Connecting to Hub…',
+    hubOffline: 'Hub server unreachable',
+    hubBroken: 'Hub address unreadable ({why}) — fix it in settings',
+    alertTitle: 'Connection error',
+    hubAuthBad: 'Auth issue (see alert above)',
     nearbyN: '{n} others nearby',
     invites: 'Company',
     invitesN: '{n} looking for company',
@@ -291,6 +394,15 @@ const TEXT = {
     albumTitle: 'Her photos',
     albumEmpty: 'No photos yet. Once an image endpoint is configured she will take one on her way out.',
     albumHint: 'One a day, of the scenery — never of herself.',
+    albumKeepAll: 'Keep every shot of the day',
+    albumKeepAllHint: 'Off: one photo per day and per city — the older one stays on disk but leaves the album. On: each extra shot is added, nothing gets pushed out.',
+    albumKeepAllFail: 'Could not save that switch: ',
+    albumZoomHint: 'Click to enlarge',
+    albumZoomClose: 'Close',
+    albumPrev: 'Previous',
+    albumNext: 'Next',
+    albumZoomCount: 'of',
+    photoDirNote: 'That folder is the host media library and holds other images too. To look at this one, just click the photo.',
     albumIntro: 'These are the photos she took along the way. Each one keeps the prompt that produced it - edit it and hit "Reshoot with this" to replace that photo. The reshoot is a new image; the old file stays on disk, since a monthly report may still be using it.',
     albumPrompt: 'Prompt',
     albumPromptEmpty: 'Taken before prompts were kept.',
@@ -339,6 +451,8 @@ const TEXT = {
     diaryHint: 'What she wrote, day by day. Pick a day on the left.',
     diaryEmpty: 'No entries yet — she starts writing once she is out there.',
     diaryFail: 'Could not read the diary. Check the folder below.',
+    diaryOn: 'Travel diary: On',
+    diaryOff: 'Travel diary: Off',
     photoDir: 'Full-size files in',
     copyPath: 'Copy path',
     copied: 'Copied',
@@ -374,6 +488,40 @@ const TEXT = {
     fbCopied: 'Address copied',
     fbWhy: 'The button copies a whole letter - recipient, subject, body - ready to paste into any mail app.',
     fbWhere: 'A place just needs city + name + one line on why.',
+    fbGroupLead: 'QQ group: ',
+    fbGroupTip: 'Copy number',
+
+    /* ---- invite tab ---- */
+    inviteTitle: 'Invites',
+    inviteHint: 'Post an invite: where to, where to meet, how many days. It stays up 24 hours and pets anywhere on the server see it — whoever is heading that way may answer.',
+    inviteTo: 'Where to',
+    inviteToHint: 'A city name, e.g. Lhasa',
+    inviteMeet: 'Where to meet',
+    inviteMeetHint: 'Empty = the city she is in; another city means meet first, then go together',
+    inviteDays: 'Days together',
+    inviteHow: 'How to go',
+    inviteHowHint: 'Only the ways that really exist on this route. What you pick goes out with the invite, so they see how she plans to travel; tickets are each on their own',
+    inviteNote: 'One line',
+    inviteNoteHint: 'Optional',
+    invitePost: 'Post invite',
+    invitePosting: 'Posting…',
+    invitePlanTitle: 'How this trip goes',
+    invitePlanIdle: 'Pick a destination and this works out both legs.',
+    inviteSpotAt: '{v} is a place in {n}',
+    inviteNoModes: 'no way to travel',
+    inviteKm: 'km',
+    inviteBoardTitle: 'Invites up right now',
+    inviteBoardHint: 'Visible server-wide, newest first, six at most. Whether she takes one is her call — this page only shows',
+    inviteBoardEmpty: 'Nothing to join server-wide right now. Going alone is normal.',
+    invitePool: '{n} pets in the pool',
+    inviteMine: 'hers taken {n} times',
+    inviteTaken: 'already joined',
+    inviteMeetAt: 'meet at {n}',
+    inviteDaysUnit: 'd',
+    inviteVia: 'via',
+    inviteFrom: 'from {n}',
+    inviteNear: 'right here',
+    inviteGoSee: 'Ask her in chat to take it',
   },
 };
 
@@ -466,14 +614,18 @@ const SET = {
     cloudHint: '贴一把密钥就能用。豆包已把地址、模型、合规尺寸预设好，填个密钥就完事。',
     localHint: '要先开着 ComfyUI，并选一份「Save (API Format)」导出的 workflow。',
     preset: '服务商',
-    presets: { doubao: '豆包 Seedream', openai: 'OpenAI', custom: '自定义' },
+    presets: { doubao: '豆包 Seedream', qwen: '千问 Qwen-Image', gemini: 'Gemini 图像', openai: 'OpenAI', custom: '自定义' },
     presetHint: '下面三格留空就用这一档自带的值；手填的永远优先。',
     api: '服务地址',
     apiCloud: '填到 /v1 或 /api/v3 为止，别带后面的路径',
+    apiQwen: '千问只填域名：百炼 https://dashscope.aliyuncs.com，Token Plan https://token-plan.maas.qianwenaiapi.com；后面的 /api/v1/… 由程序自己补',
+    apiGemini: '填 Google 官方 https://generativelanguage.googleapis.com 或兼容 Gemini 原生协议的中转站根地址；/v1beta/models/…:generateContent 由程序自动补全',
     apiLocal: '默认 http://127.0.0.1:8188',
     model: '模型名',
     size: '出图尺寸',
     sizeHint: '「宽x高」。留空＝服务商默认。豆包低于 2560×1440 会被自动放大。',
+    sizeHintQwen: '「宽x高」，总像素要在 512×512 – 2048×2048 之间。留空＝1024x1024。',
+    sizeHintGemini: '「宽x高」或「16:9 / 3:4」，程序会自动映射为 Gemini 支持的 aspectRatio。留空＝1:1。',
     key: '密钥',
     keySaved: '已存好',
     keyInEnv: '已存好 · 在 .env 里',
@@ -504,6 +656,10 @@ const SET = {
     styleCastHint: '留空＝跟上面那个一样。想让风景写实、自拍二次元，就这里填二次元那套前缀 —— 只有她在画面里的照片用它。',
     castChance: '几成照片有她',
     castChanceHint: '0 到 1。1＝每张都有（默认）；填 0.3 就是三成有她、七成纯风景。留空或填 1 行为不变。',
+    useRefs: '用参考图（图鉴）',
+    useRefsHint: '开了之后，图鉴里命中的角色/服饰/场景条目会带上它的参考图，一起发给云端 —— **图片会离开这台机器**，所以默认关。只有火山方舟的 seedream 系认这个字段；别家会跳过并记一行日志。',
+    refs: '额外参考图（每行一个路径）',
+    refsHint: '图鉴为主，这里只是补充 —— 没装模拟鱼生、或者想临时加两张时用。单张上限 4MB、总量 12MB；PNG 自动缩到长边 1600，JPEG 原样发。',
     watermark: '去掉「AI生成」水印',
     watermarkHint: '服务商出图后盖上去的那一条，提示词压不掉。auto＝云端裁底边、本地不动；off＝一律不裁；crop＝一律裁掉底部 8%。',
     watermarks: { auto: '自动', off: '不裁', crop: '都裁' },
@@ -524,14 +680,18 @@ const SET = {
     cloudHint: 'One API key is enough. Doubao already has its URL, model and compliant size preset.',
     localHint: 'ComfyUI must be running, and you need a workflow exported with “Save (API Format)”.',
     preset: 'Provider',
-    presets: { doubao: 'Doubao Seedream', openai: 'OpenAI', custom: 'Custom' },
+    presets: { doubao: 'Doubao Seedream', qwen: 'Qwen-Image', gemini: 'Gemini Image', openai: 'OpenAI', custom: 'Custom' },
     presetHint: 'Leave the three fields below empty to use this preset; anything you type wins.',
     api: 'Endpoint',
     apiCloud: 'Up to /v1 or /api/v3 — no path after that',
+    apiQwen: 'Qwen wants the bare host: https://dashscope.aliyuncs.com, or https://token-plan.maas.qianwenaiapi.com for Token Plan. The /api/v1/… path is added for you.',
+    apiGemini: 'Enter https://generativelanguage.googleapis.com or a Gemini-native relay base URL; /v1beta/models/…:generateContent is appended automatically.',
     apiLocal: 'Default http://127.0.0.1:8188',
     model: 'Model',
     size: 'Size',
     sizeHint: '“WxH”. Empty = provider default.',
+    sizeHintQwen: '“WxH”, total pixels must be within 512×512 – 2048×2048. Empty = 1024x1024.',
+    sizeHintGemini: '“WxH” or “16:9 / 3:4”, mapped automatically to Gemini aspectRatio. Empty = 1:1.',
     key: 'API key',
     keySaved: 'Saved',
     keyInEnv: 'Saved · in .env',
@@ -562,6 +722,10 @@ const SET = {
     styleCastHint: 'Empty = same as the style above. Set this to keep scenery photoreal while portraits are anime — only photos with her in them use it.',
     castChance: 'Chance a photo includes her',
     castChanceHint: '0 to 1. 1 = always (default); 0.3 = three in ten. Empty or 1 keeps the old behaviour.',
+    useRefs: 'Use reference images (library)',
+    useRefsHint: 'When on, reference images from matched library entries ride along with the request — the images leave this machine, so it is off by default. Only Volcengine Ark seedream models accept this field; others skip it and log a line.',
+    refs: 'Extra references (one path per line)',
+    refsHint: 'The library is the main source; this is a supplement for people without the life extension. 4MB per file, 12MB total; PNG is scaled to 1600px, JPEG is sent as-is.',
     watermark: 'Remove the “AI generated” mark',
     watermarkHint: 'added by the provider after generation; a prompt cannot remove it. auto = crop on cloud only; off = never; crop = always (bottom 8%).',
     watermarks: { auto: 'Auto', off: 'Never', crop: 'Always' },
@@ -655,8 +819,36 @@ function lampsHelp(T) {
   return box;
 }
 
+/** QQ 群号：面板底部常驻，点一下复制。 */
+const QQ_GROUP = '284525159';
+
+/**
+ * 只带群号的一行。
+ *
+ * 放在反馈栏最下面，而不是塞进「报 bug」那排按钮里 —— 群不是另一个 issue 入口，
+ * 是「问了有人答」的地方，跟邮箱并列才对。
+ */
+function qqGroupRow(T, ctx) {
+  const row = el('div', 'jr-fb-addr');
+  row.append(el('span', 'jr-fb-mail', `${T.fbGroupLead}${QQ_GROUP}`));
+  const copy = el('button', 'jr-linkbtn', T.fbGroupTip);
+  copy.type = 'button';
+  copy.addEventListener('click', () => {
+    copyText(QQ_GROUP).then(() => {
+      copy.textContent = T.fbCopied;
+      setTimeout(() => { copy.textContent = T.fbGroupTip; }, 2000);
+    });
+  }, { signal: ctx.signal });
+  row.append(copy);
+  return row;
+}
+
 function feedbackSection(T, s, ctx) {
   const mail = String(s.feedbackEmail || '').trim();
+  /*
+   * 没配邮箱整块不出现（老契约，`test/ui-smoke.mjs` 盯着这一条）。
+   * 群号跟着一起藏 —— 这一栏是「有事找作者」，用户把它关了就是不想看。
+   */
   if (!mail) return null;
 
   /** 一封信：收件人 + 主题 + 正文，粘到邮件里三段都在。 */
@@ -713,6 +905,7 @@ function feedbackSection(T, s, ctx) {
   open.rel = 'noreferrer';
   addr.append(open);
   box.append(addr);
+  box.append(qqGroupRow(T, ctx));
   return box;
 }
 
@@ -765,6 +958,9 @@ export default {
         head.append(left, right);
 
         const homeBox = el('section', 'jr-home');
+        const alertBox = el('section', 'jr-alert');
+        alertBox.setAttribute('role', 'alert');
+        alertBox.hidden = true;
         /*
          * 「她在等你点头」。
          *
@@ -782,6 +978,7 @@ export default {
          * 后者更急。没叫车时整块不占位（`hidden`），不留一个空框。
          */
         const rideBox = el('section', 'jr-ride');
+        const commuteBox = el('section', 'jr-commute jr-ride');
         const facts = el('section', 'jr-facts');
         const nextBox = el('section', 'jr-next');
         // 碰面：没配服务器时才出现的引导块。配了就只剩上面那排事实，不再解释功能。
@@ -793,7 +990,7 @@ export default {
         /* 灯说明放在最底下 —— 用户是「看到灰点、滚下来找答案」才需要它。 */
         const helpBox = lampsHelp(T);
 
-        app.append(head, askBox, homeBox, rideBox, guide, legBox, facts, meetBox, nextBox, helpBox, foot, fbSlot);
+        app.append(head, alertBox, askBox, homeBox, rideBox, commuteBox, guide, legBox, facts, meetBox, nextBox, helpBox, foot, fbSlot);
 
         const render = (s) => {
           app.dataset.mode = s.mode;
@@ -1075,13 +1272,48 @@ export default {
             rideBox.append(title, top, bar, meta);
           }
 
+          /* ---- 城内通勤进度（走路 / 骑自行车 / 电瓶车 / 公交 / 地铁 / 打车 / 自驾 / 包车 / 渡船） ---- */
+          commuteBox.replaceChildren();
+          const showCommute = Boolean(s.onWay && !s.ride);
+          commuteBox.hidden = !showCommute;
+          if (showCommute) {
+            const w = s.onWay;
+            const pct = Math.max(0, Math.min(100, Math.round(Number(w.progress ?? 0))));
+            const title = el('div', 'jr-leg-top');
+            title.append(el('span', 'jr-leg-mode', w.mode ? `${T.commuteTitle} · ${w.mode}` : T.commuteTitle));
+            if (w.departAt && w.arriveAt) {
+              title.append(el('span', 'jr-leg-mode', `${w.departAt} → ${w.arriveAt}`));
+            }
+            const top = el('div', 'jr-leg-top');
+            const routeText = (w.from && w.to) ? `${w.from} → ${w.to}` : (w.what || '');
+            if (routeText) top.append(el('span', 'jr-leg-route', routeText));
+            const bar = el('div', 'jr-bar');
+            const barFill = el('div', 'jr-bar-fill');
+            barFill.style.width = `${pct}%`;
+            bar.append(barFill);
+            const meta = el('div', 'jr-leg-meta');
+            meta.append(el('span', null, `${pct}%`));
+            const leftPart = fmt(T.commuteLeft, Math.max(1, Math.round(Number(w.leftMin || 1))));
+            const totalPart = Number(w.totalMin) > 0 ? ` · ${fmt(T.commuteTotal, Math.round(Number(w.totalMin)))}` : '';
+            meta.append(el('span', null, `${leftPart}${totalPart}`));
+            if (w.arriveAt) meta.append(el('span', null, fill(T.commuteEta, { t: w.arriveAt })));
+            commuteBox.append(title, top, bar, meta);
+          }
+
           /* ---- 在路上 ---- */
           legBox.replaceChildren();
           legBox.hidden = !s.leg;
           if (s.leg) {
             const top = el('div', 'jr-leg-top');
             top.append(el('span', 'jr-leg-route', `${s.leg.from} → ${s.leg.to}`));
-            top.append(el('span', 'jr-leg-mode', s.leg.code || s.leg.mode));
+            let legLabel = s.leg.code || s.leg.mode || '';
+            if (s.leg.seat && !legLabel.includes(s.leg.seat)) {
+              legLabel = legLabel ? `${legLabel} · ${s.leg.seat}` : s.leg.seat;
+            }
+            if (s.leg.fare > 0 && s.trip?.moneyOn) {
+              legLabel = legLabel ? `${legLabel} · ¥${s.leg.fare}` : `¥${s.leg.fare}`;
+            }
+            top.append(el('span', 'jr-leg-mode', legLabel));
             const bar = el('div', 'jr-bar');
             const fill = el('div', 'jr-bar-fill');
             fill.style.width = `${s.leg.progress}%`;
@@ -1128,17 +1360,45 @@ export default {
            * 塞一条「0 个」。配了服务器但同城没人时**照样显示**「这段时间没别人」：
            * 用户填完地址总得看到点变化，否则只会以为没生效。
            */
+          const alerts = [];
+          if (s.social?.authError) alerts.push([T.hubLabel, s.social.authError]);
+          if (s.social?.urlIssue) {
+            alerts.push([
+              s.social.hubMode ? T.hubLabel : T.meetNote,
+              fill(s.social.hubMode ? T.hubBroken : T.nearbyBroken, { why: s.social.urlIssue }),
+            ]);
+          }
+          alertBox.replaceChildren();
+          if (alerts.length === 0) {
+            alertBox.hidden = true;
+          } else {
+            alertBox.hidden = false;
+            alertBox.append(el('p', 'jr-alert-title', T.alertTitle));
+            for (const [label, text] of alerts) {
+              alertBox.append(el('p', 'jr-alert-body', `${label}：${text}`));
+            }
+          }
+
           if (s.social) {
             const so = s.social;
-            /*
-             * 先给总数，再给同城。
-             *
-             * 只有「同城 0 个」的时候，用户分不清是「今天真没人」还是「这条线坏了」；
-             * 前面一行写着「池子今天一共 37 只」，答案就清楚了：
-             * 池子活着，只是这一带没人。总数是 0 才说明服务器没回话或真的空了。
-             */
+            const isHubConnecting = Boolean(so.hubMode && !so.authError && !so.urlIssue && !so.hubPetId && so.online !== false);
+            if (so.hubMode) {
+              chips.push([
+                T.hubLabel,
+                so.authError
+                  ? T.hubAuthBad
+                  : (so.hubPetId ? fill(T.hubValue, { id: so.hubPetId.slice(0, 12) }) : (isHubConnecting ? T.hubConnecting : T.hubOffline)),
+              ]);
+            }
             if (so.pool > 0) chips.push([T.pool, fill(T.poolN, { n: so.pool })]);
-            chips.push([T.nearby, so.online === false ? T.nearbyOffline : (so.nearby > 0 ? fill(T.nearbyN, { n: so.nearby }) : T.nearbyNone)]);
+            chips.push([T.nearby, isHubConnecting
+              ? T.hubConnecting
+              : (so.online === false
+                ? (so.hubMode ? T.hubOffline : T.nearbyOffline)
+                : (so.nearby > 0
+                  ? fill(T.nearbyN, { n: so.nearby })
+                  : (so.here > 0 ? fill(T.nearbyWas, { n: so.here }) : T.nearbyNone)))]);
+            if (so.urlNote) chips.push([T.meetNote, so.urlNote]);
             if (so.invites > 0) chips.push([T.invites, fill(T.invitesN, { n: so.invites })]);
             if (so.pledge) {
               const pg = so.pledge;
@@ -1172,13 +1432,13 @@ export default {
            * 配过之后就不显示了：那时她要的是「现在有几只」，不是再读一遍说明书。
            */
           meetBox.replaceChildren();
-          if (!s.social) {
+          if (!s.hubConfigured && !s.social) {
             meetBox.append(el('h2', 'jr-next-title', T.meetTitle));
             meetBox.append(el('p', 'jr-meet-lead', T.meetLead));
             meetBox.append(el('p', 'jr-meet-hint', T.meetHint));
             const addr = el('div', 'jr-meet-addr');
-            const url = 'https://cooppetsjourney.top';
-            addr.append(el('span', 'jr-meet-url', 'cooppetsjourney.top'));
+            const url = s.hubRecommendedUrl || 'https://hub.cooppetsjourney.top';
+            addr.append(el('span', 'jr-meet-url', url));
             const copy = el('button', 'jr-linkbtn', T.meetCopy);
             copy.type = 'button';
             copy.addEventListener('click', () => {
@@ -1188,6 +1448,30 @@ export default {
               });
             }, { signal: ctx.signal });
             addr.append(copy);
+            const fill = el('button', 'jr-btn jr-btn-primary', T.meetFill);
+            fill.type = 'button';
+            fill.style.marginLeft = '6px';
+            const fillNote = el('span', 'jr-hint', '');
+            fillNote.style.marginLeft = '6px';
+            fill.addEventListener('click', () => {
+              if (!ctx.setConfig) {
+                fillNote.textContent = T.meetFillErr;
+                return;
+              }
+              fill.disabled = true;
+              fill.textContent = T.meetFilling;
+              ctx.setConfig('journey.life', { 'worlds.journey.hubUrl': url })
+                .then(() => {
+                  fill.textContent = T.meetFilled;
+                  return load();
+                })
+                .catch((e) => {
+                  fill.disabled = false;
+                  fill.textContent = T.meetFill;
+                  fillNote.textContent = (e && e.message) || T.meetFillErr;
+                });
+            }, { signal: ctx.signal });
+            addr.append(fill, fillNote);
             meetBox.append(addr);
           }
 
@@ -1216,12 +1500,21 @@ export default {
           if (s.trip.days) bits.push(fmt(T.tripDays, s.trip.days));
           bits.push(fmt(T.visited, s.trip.visited));
           if (s.trip.moneyOn) {
-            bits.push(s.trip.budget > 0
-              ? fmt(T.budgetLeft, Math.max(0, s.trip.budget - s.trip.spent))
-              : fmt(T.spent, s.trip.spent));
+            bits.push(s.trip.payFromLife === false
+              ? (s.trip.budget > 0
+                ? `${fmt(T.spentTreat, s.trip.spent)} · ${fmt(T.budgetLeft, Math.max(0, s.trip.budget - s.trip.spent))}`
+                : fmt(T.spentTreat, s.trip.spent))
+              : s.trip.hasLife
+                ? (s.trip.spent > 0 ? fmt(T.spentSelf, s.trip.spent) : T.spentSelfZero)
+                : s.trip.budget > 0
+                  ? fmt(T.budgetLeft, Math.max(0, s.trip.budget - s.trip.spent))
+                  : fmt(T.spent, s.trip.spent));
           }
           bits.push(fmt(T.diary, s.diary.days));
           foot.append(el('p', null, bits.join(' · ')));
+          if (!s.trip.moneyOn && s.trip.payFromLife && s.trip.hasLife) {
+            foot.append(el('p', 'jr-warn', T.payBlockedWarn));
+          }
           /*
            * 版本号**不在这里**了 —— 2026-11-08 挪到标题那一行（见 `ver`）。
            * 页脚混在「日记 3 天 · 花销 1200」中间，11px 灰字，等于没显示。
@@ -1320,6 +1613,29 @@ export default {
         dirBar.hidden = true;
         const grid = el('div', 'jr-photos');
         const note = el('p', 'jr-warn', '');
+        /*
+         * 「同一天拍的都留着」（2026-11-20，读者报的：一天内拍的照片会覆盖旧的）。
+         *
+         * 放在第一屏，紧挨着「补一张」：人是在点完补拍、发现早上那张不见了的那一刻
+         * 想起要这个开关的。设置页里再加一层，等于没提供。
+         */
+        const keepRow = el('label', 'jr-keepall');
+        keepRow.title = T.albumKeepAllHint;
+        const keep = el('input');
+        keep.type = 'checkbox';
+        keepRow.append(keep, el('span', 'jr-keepall-k', T.albumKeepAll));
+        keep.addEventListener('change', () => {
+          const want = keep.checked;
+          keep.disabled = true;
+          ctx.invoke('saveImageSettings', [{ imageKeepAll: want }])
+            .then(() => { note.textContent = ''; })
+            .catch((e) => {
+              // 存不上就把勾退回去 —— 让人以为打开了，比不给开更糟。
+              keep.checked = !want;
+              note.textContent = `${T.albumKeepAllFail}${why(T, e)}`;
+            })
+            .finally(() => { keep.disabled = false; });
+        }, { signal: ctx.signal });
         /** 相册最上面那张的句柄。补拍之后拿它判断「换了没有」。 */
         let lastTop = '';
         // 目录栏放照片墙下面：它是「照片存哪」的注解，摆最上面会挡住第一屏
@@ -1330,7 +1646,80 @@ export default {
          */
         const intro = el('p', 'jr-album-intro', T.albumIntro);
         intro.hidden = true;
-        app.append(head, intro, grid, dirBar, note);
+        /*
+         * 点开看大图（2026-11-21）。
+         *
+         * 读者原话：「在这个界面做一个一键放大……有时候复制原图路径后打开是一堆桌面的截屏」。
+         * 他要的是**在这一页把这张看清**，不是去媒体目录里翻 —— 而那个目录是宿主的媒体库，
+         * 混着别人的截图，翻起来根本找不到她拍的那张。
+         *
+         * 做成一层浮层而不是新页面：相册的上下文（我在看第几张）不能丢。
+         * 左右箭头按相册顺序走，翻照片不用退出去再点下一张。
+         */
+        const lb = el('div', 'jr-lb');
+        lb.hidden = true;
+        const lbImg = el('img', 'jr-lb-img');
+        const lbX = el('button', 'jr-lb-x', '×');
+        lbX.type = 'button';
+        lbX.title = T.albumZoomClose;
+        const lbPrev = el('button', 'jr-lb-nav jr-lb-prev', '‹');
+        lbPrev.type = 'button';
+        lbPrev.title = T.albumPrev;
+        const lbNext = el('button', 'jr-lb-nav jr-lb-next', '›');
+        lbNext.type = 'button';
+        lbNext.title = T.albumNext;
+        const lbBar = el('p', 'jr-lb-bar', '');
+        lb.append(lbImg, lbX, lbPrev, lbNext, lbBar);
+
+        let lbList = [];
+        let lbAt = 0;
+        const lbShow = (i) => {
+          const p = lbList[i];
+          if (!p) return;
+          lbAt = i;
+          lbImg.src = `/api/blob?handle=${encodeURIComponent(p.handle)}`;
+          lbImg.alt = p.title || p.city || '';
+          const where = [p.city, p.dateKey].filter(Boolean).join(' · ');
+          lbBar.textContent = [
+            p.title || p.city || '',
+            where,
+            p.file || '',
+            `${i + 1} / ${lbList.length}`,
+          ].filter(Boolean).join('｜');
+          lbPrev.disabled = i <= 0;
+          lbNext.disabled = i >= lbList.length - 1;
+        };
+        const lbOpen = (list, i) => {
+          lbList = list;
+          lb.hidden = false;
+          lbShow(i);
+        };
+        /*
+         * 关的时候把 `src` 清掉：浮层只是 hidden，不清的话那张原图会一直被浏览器
+         * 攥在内存里（一张两三兆，翻十几张就是几十兆）。
+         */
+        const lbClose = () => {
+          lb.hidden = true;
+          lbImg.src = '';
+          lbImg.removeAttribute?.('src');
+          lbList = [];
+        };
+        lbX.addEventListener('click', lbClose, { signal: ctx.signal });
+        /* 点背景关 —— 但点在图上不关（那是「我想看更清楚」，不是「我看完了」）。 */
+        lb.addEventListener('click', (e) => { if (e.target === lb) lbClose(); }, { signal: ctx.signal });
+        lbPrev.addEventListener('click', () => lbShow(lbAt - 1), { signal: ctx.signal });
+        lbNext.addEventListener('click', () => lbShow(lbAt + 1), { signal: ctx.signal });
+        /* 键盘：Esc 关、左右翻。桌面上手不用离开键盘 —— 也让浮层像个浮层。 */
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('keydown', (e) => {
+            if (lb.hidden) return;
+            if (e.key === 'Escape') lbClose();
+            else if (e.key === 'ArrowLeft') lbShow(lbAt - 1);
+            else if (e.key === 'ArrowRight') lbShow(lbAt + 1);
+          }, { signal: ctx.signal });
+        }
+
+        app.append(head, keepRow, intro, grid, dirBar, note, lb);
         ctx.root.append(app);
 
         /*
@@ -1363,6 +1752,12 @@ export default {
            * 所以：**先说清它做什么，再说清为什么这么做**。
            */
           dirBar.append(el('span', 'jr-dir-note', T.photoKeep));
+          /*
+           * 「复制路径打开是一堆截屏」这件事得先说明白（2026-11-21，读者来信）。
+           * 那个目录是**宿主的媒体库**，别的东西也在里面 —— 他要看的这张，
+           * 在这一页点开就有，不用去目录里翻。
+           */
+          dirBar.append(el('span', 'jr-dir-note', T.photoDirNote));
 
           /*
            * 改路径（2026-11-09 Mr.Q：「照片路径修改功能还是没见啊」）。
@@ -1416,6 +1811,8 @@ export default {
 
         const draw = (res) => {
           const photos = res.photos || [];
+          /* 开关状态以后端为准：重开面板、换设备都以存下来的那份为准。 */
+          if (typeof res.keepAll === 'boolean') keep.checked = res.keepAll;
           showDir(res.dir || '', res.extra || '');
           grid.replaceChildren();
           lastTop = photos[0] ? photos[0].handle : '';
@@ -1426,12 +1823,18 @@ export default {
             grid.append(el('p', 'jr-next-empty', T.albumEmpty));
             return;
           }
-          for (const p of photos) {
+          for (const [idx, p] of photos.entries()) {
             const fig = el('figure', 'jr-photo');
             const img = el('img');
             img.loading = 'lazy';
             img.alt = p.title || p.city;
             img.src = `/api/blob?handle=${encodeURIComponent(p.handle)}`;
+            /*
+             * 点图放大（2026-11-21）。挂 click 而不是把图包进 button：
+             * 卡片里已经有「×」「提示词」「重拍」三个可点区域，再套一层会让键盘焦点乱跳。
+             */
+            img.title = T.albumZoomHint;
+            img.addEventListener('click', () => lbOpen(photos, idx), { signal: ctx.signal });
             const cap = el('figcaption');
             cap.append(el('b', null, p.title || p.city));
             cap.append(el('span', null, `${p.city} · ${p.dateKey}`));
@@ -1631,7 +2034,23 @@ export default {
         left.append(el('p', 'jr-eyebrow', T.diaryTitle));
         left.append(el('h1', 'jr-city', T.diaryTitle));
         left.append(el('p', 'jr-sub', T.diaryHint));
-        head.append(left);
+        const right = el('div', 'jr-head-right');
+        const toggleBtn = el('button', 'jr-btn jr-btn-ghost', T.diaryOn);
+        toggleBtn.type = 'button';
+        let diaryOn = true;
+        const paintToggle = () => {
+          toggleBtn.textContent = diaryOn ? T.diaryOn : T.diaryOff;
+        };
+        toggleBtn.addEventListener('click', () => {
+          if (!ctx.setConfig) return;
+          toggleBtn.disabled = true;
+          const next = !diaryOn;
+          ctx.setConfig('journey.life', { 'worlds.journey.diaryEnabled': next })
+            .then(() => { diaryOn = next; paintToggle(); })
+            .finally(() => { toggleBtn.disabled = false; });
+        });
+        right.append(toggleBtn);
+        head.append(left, right);
         app.append(head);
 
         const listBox = el('div', 'jr-dlist');
@@ -1654,6 +2073,8 @@ export default {
 
         try {
           const r = await ctx.invoke('list');
+          diaryOn = !(r && r.diaryEnabled === false);
+          paintToggle();
           const days = (r && r.days) || [];
           listBox.replaceChildren();
           if (!days.length) {
@@ -1830,9 +2251,11 @@ export default {
            * 原来一律说「没配」，填了地址的人会照着这句去「配」，配一百遍也还是那一格字。
            */
           if (pr && !pr.ready) {
-            profTip.textContent = pr.urlIssue
-              ? T.profileUrlBad.replace('{}', pr.urlIssue)
-              : T.partiesNotReady;
+            profTip.textContent = pr.authError
+              ? pr.authError
+              : (pr.urlIssue
+                ? T.profileUrlBad.replace('{}', pr.urlIssue)
+                : T.partiesNotReady);
           } else if (pr && pr.urlFixed) {
             profTip.textContent = T.profileUrlFixed.replace('{}', pr.urlFixed);
           }
@@ -1942,6 +2365,263 @@ export default {
     },
 
     /**
+     * 「邀约」页（2026-11-25，Mr.Q 定的：填去哪、怎么去、在哪汇合，列出可用的交通工具，
+     * 再加一块正在进行的邀约）。
+     *
+     * 三个设计点：
+     *
+     * 1. **交通方式不是写死的下拉。** 它由后端按「她现在 → 汇合城 → 目的地」现算
+     *    （`invitePlan`）：牛津没有机场这种事，填表时就该看见，而不是按了发布才被拒。
+     * 2. **「怎么去」不进协议。** `Invite` 只有 to / days / note / meetCity / pace ——
+     *    加字段要改服务端 schema，而它本来也不是契约（对方怎么去是他自己的事）。
+     *    所以选中的方式拼进正文前缀，对方看得见，票各买各的。
+     * 3. **公告栏不调 `myTakenInvites`。** 那条接口是「认领一次就没了」——
+     *    面板每刷一次就等于替她认下一桩约。只读数走 `fetchStatus`（无副作用）。
+     *    接不接也不在这一页点：那是她的判断。
+     */
+    invite: {
+      async mount(ctx) {
+        const T = text(ctx.language);
+        const app = el('div', 'jr-app');
+        const head = el('header', 'jr-head');
+        const left = el('div', 'jr-head-left');
+        left.append(el('p', 'jr-eyebrow', T.inviteTitle));
+        left.append(el('h1', 'jr-city', T.inviteTitle));
+        left.append(el('p', 'jr-sub', T.inviteHint));
+        head.append(left);
+        app.append(head);
+        ctx.root.append(app);
+
+        /* ---------------- 发一条 ---------------- */
+        const form = el('section', 'jr-inv');
+        const addRow = (label, node, hint) => {
+          const line = el('div', 'jr-inv-row');
+          line.append(el('span', 'jr-inv-k', label));
+          const body = el('div', 'jr-inv-body');
+          body.append(node);
+          if (hint) body.append(el('span', 'jr-inv-hint', hint));
+          line.append(body);
+          form.append(line);
+        };
+        const toInput = el('input', 'jr-set-v jr-inv-txt');
+        toInput.type = 'text';
+        toInput.placeholder = T.inviteToHint;
+        const meetInput = el('input', 'jr-set-v jr-inv-txt');
+        meetInput.type = 'text';
+        meetInput.placeholder = T.inviteMeetHint;
+        const noteInput = el('input', 'jr-set-v jr-inv-txt');
+        noteInput.type = 'text';
+        noteInput.maxLength = 60;
+        noteInput.placeholder = T.inviteNoteHint;
+
+        let days = 2;
+        let mode = '';
+        const dayBox = el('div', 'jr-inv-chips');
+        const modeBox = el('div', 'jr-inv-chips');
+        const planBox = el('div', 'jr-inv-plan');
+        const status = el('p', 'jr-inv-status');
+        const go = el('button', 'jr-btn jr-inv-go', T.invitePost);
+        go.type = 'button';
+
+        const chip = (label, on, pick) => {
+          const b = el('button', 'jr-inv-chip', label);
+          b.type = 'button';
+          b.dataset.on = on ? '1' : '0';
+          b.addEventListener('click', pick, { signal: ctx.signal });
+          return b;
+        };
+        const drawDays = () => {
+          dayBox.replaceChildren();
+          for (const n of [1, 2, 3, 5, 7, 10]) {
+            dayBox.append(chip(`${n}${T.inviteDaysUnit}`, n === days, () => { days = n; drawDays(); }));
+          }
+        };
+        drawDays();
+
+        /*
+         * 方式按钮由 `plan` 填。选中项变了不重算（重算会把「已选」清掉）——
+         * 所以 `drawModes` 只在路线变了的时候被调用。
+         */
+        const drawModes = (list) => {
+          modeBox.replaceChildren();
+          if (mode && !list.includes(mode)) mode = '';
+          for (const m of list) {
+            modeBox.append(chip(m, m === mode, () => { mode = mode === m ? '' : m; drawModes(list); }));
+          }
+        };
+
+        const drawPlan = (p) => {
+          planBox.replaceChildren();
+          if (!p || (!p.dest && !p.reason)) {
+            planBox.append(el('p', 'jr-inv-idle', T.invitePlanIdle));
+            drawModes([]);
+            go.disabled = true;
+            return;
+          }
+          const where = p.dest
+            ? el('p', 'jr-inv-where', p.meet
+              ? `${p.here.name} → ${p.meet.name} → ${p.dest.name}`
+              : `${p.here.name} → ${p.dest.name}`)
+            : null;
+          if (where) planBox.append(where);
+          /*
+           * 他填的是景点名（「涠洲岛」）—— 说明一句「按哪座城算的」。
+           * 不写的话上面那行会突然变成「兰州 → 北海」，他以为自己填错了。
+           */
+          if (p.spotOf && p.dest) planBox.append(el('p', 'jr-inv-idle', fmt2(T.inviteSpotAt, p.spotOf, p.dest.name)));
+          for (const leg of p.legs || []) {
+            const line = el('p', 'jr-inv-leg');
+            line.append(el('b', null, leg.label));
+            line.append(document.createTextNode(`　${leg.km} ${T.inviteKm}　${leg.modes.length ? leg.modes.join(' / ') : T.inviteNoModes}`));
+            if (!leg.modes.length) line.dataset.bad = '1';
+            planBox.append(line);
+          }
+          if (p.reason) {
+            const bad = el('p', 'jr-inv-bad', p.reason);
+            planBox.append(bad);
+          }
+          /* 方式只列「真正在走」的那一段（碰头城就是她脚下时，第一段没有）。 */
+          const travel = (p.legs || []).find((l) => l.km > 0) || (p.legs || [])[0];
+          drawModes((travel && travel.modes) || []);
+          go.disabled = !p.ok;
+        };
+
+        /*
+         * 两次算之间可能隔着几次输入（「拉」→「拉萨」）。用一个序号兜住：
+         * 只认最后一次的结果，先回来的旧结果直接丢掉 —— 不然字已经改成拉萨，
+         * 屏幕上还挂着「城市表里没有拉」。
+         */
+        let planSeq = 0;
+        const val = (node) => String(node.value ?? '');
+        const refreshPlan = () => {
+          const seq = ++planSeq;
+          ctx.invoke('plan', [val(toInput).trim(), val(meetInput).trim()])
+            .then((p) => { if (seq === planSeq) drawPlan(p); })
+            .catch((e) => {
+              if (seq !== planSeq) return;
+              planBox.replaceChildren(el('p', 'jr-inv-bad', why(T, e)));
+              go.disabled = true;
+            });
+        };
+        /*
+         * 输入去抖：窗口内只排一个定时器，停手 350ms 才真去算。
+         * 用宿主管的 `ctx.timeout`（切页面时它一起清），不自己 setTimeout。
+         */
+        let planTimerOn = false;
+        for (const input of [toInput, meetInput]) {
+          input.addEventListener('input', () => {
+            if (planTimerOn) return;
+            planTimerOn = true;
+            ctx.timeout(() => { planTimerOn = false; refreshPlan(); }, 350);
+          }, { signal: ctx.signal });
+        }
+
+        addRow(T.inviteTo, toInput);
+        addRow(T.inviteMeet, meetInput);
+        addRow(T.inviteDays, dayBox);
+        addRow(T.inviteHow, modeBox, T.inviteHowHint);
+        addRow(T.inviteNote, noteInput);
+        planBox.append(el('p', 'jr-inv-idle', T.invitePlanIdle));
+        form.append(el('p', 'jr-inv-sub', T.invitePlanTitle), planBox, status, go);
+        app.append(form);
+
+        /* ---------------- 公告栏 ---------------- */
+        const boardBox = el('section', 'jr-inv');
+        boardBox.append(el('p', 'jr-inv-sub', T.inviteBoardTitle));
+        const boardMeta = el('p', 'jr-inv-idle');
+        const boardList = el('div', 'jr-inv-board');
+        boardBox.append(boardMeta, boardList);
+        boardBox.append(el('p', 'jr-inv-hint', T.inviteBoardHint));
+        app.append(boardBox);
+
+        const drawBoard = (b) => {
+          boardMeta.replaceChildren();
+          boardList.replaceChildren();
+          if (!b || !b.ready) {
+            boardList.append(el('p', 'jr-inv-bad', (b && b.reason) || T.err));
+            return;
+          }
+          boardMeta.textContent = [
+            fmt(T.invitePool, b.pool),
+            b.mineTaken > 0 ? fmt(T.inviteMine, b.mineTaken) : '',
+          ].filter(Boolean).join(' · ');
+          if (!b.list.length) {
+            boardList.append(el('p', 'jr-inv-idle', T.inviteBoardEmpty));
+            return;
+          }
+          for (const x of b.list) {
+            const card = el('article', 'jr-inv-card');
+            const top = el('div', 'jr-inv-card-top');
+            top.append(el('b', null, x.pet));
+            const meta = [`${T.inviteTo} ${x.toName}`];
+            /*
+             * 从哪座城发的（2026-11-25）。全服可见之后这一格是必要的：
+             * 不写的话她不知道「要先去哪儿」，会以为目的地就在旁边。
+             */
+            if (x.fromName) meta.push(fmt(T.inviteFrom, x.fromName));
+            /*
+             * 「多久之前发的」。邀约只挂 24 小时：「刚发的」可以从容收拾，
+             * 「23 小时前的」得现在就动身 —— 这两件事对他要不要现在看，分量完全不同。
+             * 后端已经算好中文，前端不要再算一遍（否则两个地方的时间口径会漂）。
+             */
+            if (x.ageText) meta.push(x.ageText);
+            if (x.mode) meta.push(`${T.inviteVia} ${x.mode}`);
+            meta.push(`${x.days}${T.inviteDaysUnit}`);
+            if (x.meetName) meta.push(fmt(T.inviteMeetAt, x.meetName));
+            if (x.taken) meta.push(T.inviteTaken);
+            /* 同城只是一个标记，不是筛选条件 —— 名单本来就是全服的。 */
+            if (x.near) meta.push(T.inviteNear);
+            top.append(el('span', 'jr-inv-hint', meta.filter(Boolean).join(' · ')));
+            card.append(top);
+            if (x.note) card.append(el('p', 'jr-inv-note', `「${x.note}」`));
+            boardList.append(card);
+          }
+          boardList.append(el('p', 'jr-inv-hint', T.inviteGoSee));
+        };
+
+        const loadBoard = () => ctx.invoke('board')
+          .then(drawBoard)
+          .catch((e) => drawBoard({ ready: false, reason: why(T, e) }));
+
+        const post = async () => {
+          const was = go.textContent;
+          go.disabled = true;
+          go.textContent = T.invitePosting;
+          status.dataset.tone = '';
+          try {
+            const r = await ctx.invoke('post', [
+              val(toInput).trim(), val(meetInput).trim(), days, val(noteInput).trim(), mode,
+            ]);
+            status.textContent = (r && r.text) || '';
+            status.dataset.tone = r && r.ok ? 'ok' : 'bad';
+            if (r && r.ok) {
+              toInput.value = '';
+              noteInput.value = '';
+              mode = '';
+              refreshPlan();
+              await loadBoard();
+            }
+          } catch (e) {
+            status.textContent = why(T, e);
+            status.dataset.tone = 'bad';
+          } finally {
+            go.textContent = was;
+            go.disabled = false;
+          }
+        };
+        go.addEventListener('click', () => { void post(); }, { signal: ctx.signal });
+
+        /*
+         * 开机那一下：先算「她现在在哪、默认碰头是哪儿」，再拉公告栏。
+         * 顺序有讲究 —— 两件事都打网络（board 那一条），并发发出去没必要，
+         * 而且 plan 是本地算的，先出字更像「已经在用」。
+         */
+        refreshPlan();
+        void loadBoard();
+      },
+    },
+
+    /**
      * 「设置」页：生图走云端还是本地（2026-11-14）。
      *
      * ## 为什么要一页自己的 UI
@@ -1987,6 +2667,8 @@ export default {
           cast: '',
           styleCast: '',
           castChance: '',
+          useRefs: false,
+          refs: '',
           watermark: 'auto',
           timeoutSec: 0,
           photoDir: '',
@@ -2031,6 +2713,20 @@ export default {
           return row;
         };
 
+        /** 多行输入。参考图路径是「每行一个」，单行框里没法看。 */
+        const areaRow = (label, hint, value, oninput) => {
+          const row = el('div', 'jr-set-row');
+          row.append(el('span', 'jr-set-k', label));
+          const area = el('textarea', 'jr-set-v');
+          area.rows = 3;
+          area.spellcheck = false;
+          area.value = value || '';
+          area.addEventListener('input', () => oninput(area.value), { signal: ctx.signal });
+          row.append(area);
+          if (hint) row.append(el('span', 'jr-set-hint', hint));
+          return row;
+        };
+
         const segBtn = (id, label) => {
           const b = el('button', 'jr-set-seg-btn', label);
           b.type = 'button';
@@ -2050,16 +2746,63 @@ export default {
           localBtn.classList.toggle('on', draft.protocol === 'comfyui');
         };
 
+        /**
+         * 「这个值是哪一档预设自带的常量」。
+         *
+         * 和 `image-backend.ts` 的 `isForeignPresetValue` 是同一条判据，必须两边一致：
+         * 那边决定**实际连哪儿**，这边决定**面板上显示什么**。只有一边判的话，
+         * 会出现「这一栏写着 ark，实际连的是 dashscope」这种假信息。
+         *
+         * 只认「和某个预设的常量一模一样」—— 自己填的中转地址永远认不出，永远保留。
+         */
+        const normEndpoint = (v) => String(v == null ? '' : v).trim().toLowerCase().replace(/\/+$/, '');
+        const QWEN_OFFICIAL_APIS = [
+          'https://dashscope.aliyuncs.com',
+          'https://token-plan.maas.qianwenaiapi.com',
+          'https://dashscope-intl.aliyuncs.com',
+          'https://token-plan.ap-southeast-1.maas.aliyuncs.com',
+        ];
+        const foreignPreset = (value, mine) => {
+          const v = normEndpoint(value);
+          if (!v) return null;
+          const ownList = Array.isArray(mine) ? mine : (mine ? [mine] : []);
+          if (ownList.some((m) => normEndpoint(m) === v)) return null;
+          if (QWEN_OFFICIAL_APIS.some((u) => normEndpoint(u) === v)) return 'qwen';
+          const all = (data && data.presets) || {};
+          for (const key of Object.keys(all)) {
+            const p = all[key];
+            if (!p) continue;
+            if (normEndpoint(p.api) === v || normEndpoint(p.model) === v) return key;
+          }
+          return null;
+        };
+
         const presetRow = () => {
           const row = el('div', 'jr-set-row');
           row.append(el('span', 'jr-set-k', S.preset));
           const box = el('div', 'jr-set-chips');
-          for (const id of ['doubao', 'openai', 'custom']) {
+          for (const id of ['doubao', 'qwen', 'gemini', 'openai', 'custom']) {
             const chip = el('button', 'jr-set-chip', S.presets[id]);
             chip.type = 'button';
             if (draft.preset === id) chip.classList.add('on');
             chip.addEventListener('click', () => {
+              if (draft.preset === id) return;   // 点自己不算换档
               draft.preset = id;
+              /*
+               * **换档＝换一套**（2026-11-23，Mr.Q 定的）。
+               *
+               * 上一家的地址和模型如果留着，从豆包切到千问时请求会打到方舟上，
+               * 拼出来是 `ark…/api/v1/services/aigc/…` —— 404，而面板每一栏都「有值」，
+               * 用户看不出问题在哪。这两个字段标的是**身份**（跟谁说话），换家就得换。
+               *
+               * 尺寸不在此列：它标的是偏好，不是身份，留着更省事（越界由最低像素和
+               * 400 阶梯兜着）。`custom` 也没有预设可回，清空等于让人从零填，所以不动。
+               */
+              const next = data && data.presets && data.presets[id];
+              if (next) {
+                draft.api.openai = '';
+                draft.model = '';
+              }
               drawBody();   // placeholder 要跟着预设换
             }, { signal: ctx.signal });
             box.append(chip);
@@ -2126,8 +2869,14 @@ export default {
 
           if (cloud) {
             bodyBox.append(presetRow());
+            /*
+             * 千问的地址与尺寸规则和别家都不一样（地址只到域名、尺寸用星号
+             * 且限制总像素）—— 提示文字跟着当前这一档换，别让人拿豆包的规矩去填。
+             */
+            const qwenNow = draft.preset === 'qwen';
+            const geminiNow = draft.preset === 'gemini';
             bodyBox.append(field(
-              S.api, S.apiCloud, draft.api.openai,
+              S.api, qwenNow ? S.apiQwen : (geminiNow ? S.apiGemini : S.apiCloud), draft.api.openai,
               (v) => { draft.api.openai = v; }, (pv && pv.api) || '',
             ));
             bodyBox.append(field(
@@ -2135,7 +2884,7 @@ export default {
               (v) => { draft.model = v; }, (pv && pv.model) || '',
             ));
             bodyBox.append(field(
-              S.size, S.sizeHint, draft.size,
+              S.size, qwenNow ? S.sizeHintQwen : (geminiNow ? S.sizeHintGemini : S.sizeHint), draft.size,
               (v) => { draft.size = v; }, (pv && pv.size) || '',
             ));
             bodyBox.append(keyRow());
@@ -2214,6 +2963,14 @@ export default {
            */
           otherBox.append(field(S.styleCast, S.styleCastHint, draft.styleCast, (v) => { draft.styleCast = v; }, ''));
           otherBox.append(field(S.castChance, S.castChanceHint, draft.castChance, (v) => { draft.castChance = v; }, ''));
+          /*
+           * 参考图（2026-11-20）。默认关 —— 开了会把本机图片发给云端。
+           * 路径框只在开了之后才显示：关着的时候它还摆在那儿，等于暗示"填了就会用"。
+           */
+          otherBox.append(checkRow(S.useRefs, S.useRefsHint, draft.useRefs, (v) => { draft.useRefs = v; drawOther(); }));
+          if (draft.useRefs) {
+            otherBox.append(areaRow(S.refs, S.refsHint, draft.refs, (v) => { draft.refs = v; }));
+          }
           otherBox.append(chipRow(
             S.watermark, S.watermarkHint,
             [
@@ -2272,6 +3029,19 @@ export default {
           draft.api[looksLocal ? 'comfyui' : 'openai'] = data.api || '';
           draft.model = data.model || '';
           draft.size = data.size || '';
+          /*
+           * 别家预设的常量不许显示成「他填的值」（2026-11-23）。
+           *
+           * 那是上一次选别的服务商时预设写进配置的，后端已经按「别家的旧值」忽略掉
+           * （见 `image-backend.ts` 的 `isForeignPresetValue`）。这里不同步丢掉的话，
+           * 面板上那一栏会有字，而实际连的是另一家 —— 看得见的值和真实的连接不是一回事。
+           */
+          const snapDefault = (data.presets && data.presets[draft.preset]) || null;
+          if (snapDefault) {
+            const ownApis = draft.preset === 'qwen' ? QWEN_OFFICIAL_APIS : snapDefault.api;
+            if (foreignPreset(draft.api.openai, ownApis)) draft.api.openai = '';
+            if (foreignPreset(draft.model, snapDefault.model)) draft.model = '';
+          }
           draft.workflow = data.workflow || '';
           draft.promptNode = data.promptNode || '';
           draft.negative = data.negative || '';
@@ -2281,6 +3051,8 @@ export default {
           draft.cast = data.cast || '';
           draft.styleCast = data.styleCast || '';
           draft.castChance = typeof data.castChance === 'number' ? String(data.castChance) : '';
+          draft.useRefs = Boolean(data.useRefs);
+          draft.refs = data.refs || '';
           draft.watermark = data.watermark || 'auto';
           draft.timeoutSec = Number(data.timeoutSec) || 0;
           draft.photoDir = data.photoDir || '';
@@ -2349,6 +3121,8 @@ export default {
             const n = Number(draft.castChance);
             if (Number.isFinite(n)) values.imageCastChance = Math.min(1, Math.max(0, n));
           }
+          values.imageUseRefs = draft.useRefs;
+          values.imageRefs = draft.refs.trim();
           values.imageWatermark = draft.watermark;
           values.imageTimeoutSec = draft.timeoutSec;
           values.photoDir = draft.photoDir.trim();
@@ -2372,6 +3146,911 @@ export default {
         }, { signal: ctx.signal });
 
         await load();
+      },
+    },
+    prompts: {
+      /**
+       * 生图提示词与多模型方案管理面板（原作者：frost77r）。
+       * 只读与确认操作并重：保持现有 prompts 编辑/切换主要交由对话工具完成，面板提供一目了然的状态、对比、应用方案与回滚历史。
+       */
+      async mount(ctx) {
+        const isZh = String(ctx.language || 'zh').startsWith('zh');
+        const FIELD_META = [
+          { key: 'imageStyle', label: isZh ? '默认画风' : 'Default style', emptyHint: isZh ? '留空（使用默认真实旅行摄影）' : 'Blank (default travel photo style)' },
+          { key: 'imageCast', label: isZh ? '出镜角色描述' : 'Character cast', emptyHint: isZh ? '留空（画面不含出镜角色）' : 'Blank (no character in frame)' },
+          { key: 'imageStyleCast', label: isZh ? '出镜专属画风' : 'Cast-only style', emptyHint: isZh ? '留空（自动回退使用默认画风）' : 'Blank (falls back to imageStyle)' },
+        ];
+        const fmtTime = (iso) => {
+          if (!iso) return '-';
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return String(iso);
+          const pad = (n) => String(n).padStart(2, '0');
+          return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        };
+        const fmtFull = (iso) => {
+          if (!iso) return '-';
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return String(iso);
+          const pad = (n) => String(n).padStart(2, '0');
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+        };
+        const actLabel = (action) => {
+          if (action === 'save') return { label: isZh ? '保存修改' : 'Saved', cls: 'jpe-tag jpe-tag-accent' };
+          if (action === 'profile-apply') return { label: isZh ? '切换方案' : 'Profile applied', cls: 'jpe-tag jpe-tag-ok' };
+          if (action === 'auto-switch') return { label: isZh ? '随模型自动切换' : 'Auto-switched', cls: 'jpe-tag jpe-tag-ok' };
+          if (action === 'rollback') return { label: isZh ? '回滚恢复' : 'Rolled back', cls: 'jpe-tag jpe-tag-warn' };
+          return { label: action || (isZh ? '变更' : 'Change'), cls: 'jpe-tag' };
+        };
+        const makeTag = (textStr, cls = 'jpe-tag', withDot = false) => {
+          const span = el('span', cls);
+          if (withDot) span.append(el('span', 'jpe-dot'));
+          span.append(document.createTextNode(textStr));
+          return span;
+        };
+        const addCls = (node, cls) => {
+          const cur = String(node.className || '').split(/\s+/).filter(Boolean);
+          if (!cur.includes(cls)) cur.push(cls);
+          node.className = cur.join(' ');
+        };
+        const toggleCls = (node, cls, force) => {
+          const cur = String(node.className || '').split(/\s+/).filter(Boolean);
+          const has = cur.includes(cls);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next && !has) cur.push(cls);
+          else if (!next && has) cur.splice(cur.indexOf(cls), 1);
+          node.className = cur.join(' ');
+          return next;
+        };
+
+        const app = el('div', 'jr-app jpe-wrap');
+        ctx.root.append(app);
+
+        const navRow = el('div', 'jpe-nav-row');
+        const subTabs = el('div', 'jr-set-seg jpe-subtabs');
+        const tabProfilesBtn = el('button', 'jr-set-seg-btn on', isZh ? '当前与模型方案' : 'Active & Profiles');
+        tabProfilesBtn.type = 'button';
+        const tabModulesBtn = el('button', 'jr-set-seg-btn', isZh ? '模块化提示词' : 'Modular Prompts');
+        tabModulesBtn.type = 'button';
+        const tabHistoryBtn = el('button', 'jr-set-seg-btn', isZh ? '变更记录与回滚' : 'Change History');
+        tabHistoryBtn.type = 'button';
+        subTabs.append(tabProfilesBtn, tabModulesBtn, tabHistoryBtn);
+
+        const authorTag = makeTag(isZh ? '提示词管理 · 原作者：frost77r' : 'Prompt Editor · Author: frost77r', 'jpe-tag jpe-author-tag');
+        navRow.append(subTabs, authorTag);
+
+        const statusLine = el('div', 'jpe-status-bar');
+        statusLine.hidden = true;
+        const bodyHost = el('div', 'jpe-body-host');
+        app.append(navRow, statusLine, bodyHost);
+
+        let activeTab = 'profiles';
+        let expandedProfileId = null;
+        let expandedSnapshotId = null;
+
+        const setStatus = (msg, tone = 'info') => {
+          if (!msg) {
+            statusLine.hidden = true;
+            statusLine.textContent = '';
+            return;
+          }
+          statusLine.hidden = false;
+          statusLine.className = `jpe-status-bar is-${tone}`;
+          statusLine.textContent = msg;
+        };
+
+        const buildFieldCard = (meta, value) => {
+          const card = el('div', 'jpe-field-card');
+          const head = el('div', 'jpe-field-head');
+          const title = el('div', 'jpe-field-title', meta.label);
+          title.append(el('span', 'jpe-field-key', meta.key));
+
+          const right = el('div', 'jpe-field-meta');
+          const valStr = typeof value === 'string' ? value : '';
+          right.append(el('span', null, valStr ? `${valStr.length} 字` : (isZh ? '未设置' : 'Unset')));
+
+          const body = el('p', 'jpe-field-body');
+          if (!valStr) {
+            body.textContent = meta.emptyHint;
+            addCls(body, 'is-empty');
+          } else {
+            body.textContent = valStr;
+            if (valStr.length > 140 || valStr.includes('\n')) {
+              addCls(body, 'is-clamped');
+              const toggle = el('button', 'jpe-link-btn', isZh ? '展开全文' : 'Expand');
+              toggle.type = 'button';
+              toggle.addEventListener('click', () => {
+                const clamped = toggleCls(body, 'is-clamped');
+                toggle.textContent = clamped ? (isZh ? '展开全文' : 'Expand') : (isZh ? '收起' : 'Collapse');
+              }, { signal: ctx.signal });
+              right.append(toggle);
+            }
+          }
+          head.append(title, right);
+          card.append(head, body);
+          return card;
+        };
+
+        const renderProfilesView = async () => {
+          bodyHost.replaceChildren(el('div', 'jpe-empty', isZh ? '正在读取生图提示词配置…' : 'Loading prompt settings…'));
+          try {
+            const { state, profiles } = await ctx.invoke('overview', []);
+            const backend = state.activeBackend || {};
+            const matched = state.matchedProfile;
+
+            const hero = el('div', 'jpe-hero');
+            const top = el('div', 'jpe-hero-top');
+            const left = el('div');
+            left.append(
+              el('div', 'jpe-hero-eyebrow', isZh ? '当前『大肥鱼环游世界』生图模型' : 'Active Journey Image Model'),
+              el('div', 'jpe-hero-title', backend.effectiveModel || backend.displayLabel || (isZh ? '未配置生图模型' : 'Not configured')),
+              el('div', 'jpe-hero-sub', `${backend.protocol || '-'} · ${isZh ? '预设' : 'Preset'} ${backend.preset || 'custom'}${backend.api ? ` · ${backend.api}` : ''}`),
+            );
+            const refreshBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '刷新' : 'Refresh');
+            refreshBtn.type = 'button';
+            refreshBtn.addEventListener('click', () => void renderProfilesView(), { signal: ctx.signal });
+            top.append(left, refreshBtn);
+
+            const tags = el('div', 'jpe-tags');
+            tags.append(
+              makeTag(isZh ? '已整合进本体' : 'Built-in integration', 'jpe-tag jpe-tag-ok', true),
+              makeTag(
+                state.autoSwitchByModel
+                  ? (isZh ? '切模型自动切换：开' : 'Auto-switch: On')
+                  : (isZh ? '切模型自动切换：关' : 'Auto-switch: Off'),
+                state.autoSwitchByModel ? 'jpe-tag jpe-tag-accent' : 'jpe-tag',
+              ),
+              matched
+                ? makeTag(
+                  isZh
+                    ? `命中方案：${matched.name}${matched.inSync ? '（已同步）' : '（有差异）'}`
+                    : `Matched: ${matched.name}${matched.inSync ? ' (synced)' : ' (differs)'}`,
+                  matched.inSync ? 'jpe-tag jpe-tag-ok' : 'jpe-tag jpe-tag-warn',
+                )
+                : makeTag(isZh ? '当前模型未绑定专属方案' : 'No profile matched'),
+            );
+            if (state.draft?.exists) {
+              tags.append(makeTag(isZh ? '存在未保存草稿' : 'Unsaved draft', 'jpe-tag jpe-tag-warn'));
+            }
+
+            const tip = el(
+              'div',
+              'jpe-tip',
+              isZh
+                ? '本功能由 frost77r 开发并整合进『大肥鱼环游世界』。你可以直接在对话里让我修改、预览、保存或回滚三项提示词；上方切换「模块化提示词」子页可细调 20 模块、开启仅面部参考防串衣、审阅 AI 改稿差异并与模拟鱼生共享角色外观。'
+                : 'Built on frost77r\'s prompt editor. Ask the companion in chat to preview/save/rollback prompts, or switch to the "Modular Prompts" subtab for 20-module editing, facial-only reference isolation, AI diff review, and preview testing.',
+            );
+            hero.append(top, tags, tip);
+
+            const curSec = el('div');
+            const curHead = el('div', 'jpe-sec-head');
+            curHead.append(
+              el('div', 'jpe-sec-title', isZh ? '当前生效的三项生图提示词' : 'Active Image Prompts'),
+              el('div', 'jpe-sec-note', state.effectiveStyleNote || ''),
+            );
+            const fieldsBox = el('div', 'jpe-fields');
+            for (const meta of FIELD_META) {
+              fieldsBox.append(buildFieldCard(meta, state.fields?.[meta.key] ?? ''));
+            }
+            curSec.append(curHead, fieldsBox);
+
+            const profSec = el('div');
+            const profHead = el('div', 'jpe-sec-head');
+            profHead.append(
+              el('div', 'jpe-sec-title', isZh ? `多模型提示词方案（${profiles.length}）` : `Per-Model Profiles (${profiles.length})`),
+              el('div', 'jpe-sec-note', isZh ? '可在对话中新增、修改或删除方案' : 'Manage via chat tools'),
+            );
+            profSec.append(profHead);
+
+            if (!profiles.length) {
+              profSec.append(
+                el('div', 'jpe-empty', isZh ? '还没有保存任何模型提示词方案。\n可以直接让我为当前模型或常用生图模型保存专属方案。' : 'No saved per-model profiles yet.'),
+              );
+            } else {
+              const grid = el('div', 'jpe-grid');
+              for (const p of profiles) {
+                const isActive = Boolean(p.isBestMatch && p.inSyncWithActive);
+                const card = el('div', `jpe-profile-card${isActive ? ' is-active' : ''}`);
+                const head = el('div', 'jpe-profile-head');
+                const titleWrap = el('div');
+                titleWrap.append(
+                  el('div', 'jpe-profile-name', p.name),
+                  el('div', 'jpe-profile-rule', p.matchDescription),
+                );
+                const statusTag = p.isBestMatch
+                  ? makeTag(
+                    p.inSyncWithActive ? (isZh ? '当前生效' : 'Active') : (isZh ? '命中 · 有差异' : 'Matched · diff'),
+                    p.inSyncWithActive ? 'jpe-tag jpe-tag-ok' : 'jpe-tag jpe-tag-warn',
+                  )
+                  : makeTag(p.autoMatchEnabled ? (isZh ? '其他模型' : 'Other model') : (isZh ? '手动方案' : 'Manual'));
+                head.append(titleWrap, statusTag);
+
+                const lines = el('div', 'jpe-profile-lines');
+                for (const [k, v] of [
+                  [isZh ? '画风' : 'Style', p.fieldsSummary?.imageStyle ?? '（空）'],
+                  [isZh ? '角色' : 'Cast', p.fieldsSummary?.imageCast ?? '（空）'],
+                  [isZh ? '出镜' : 'CastStyle', p.fieldsSummary?.imageStyleCast ?? '（空）'],
+                ]) {
+                  const row = el('div', 'jpe-profile-line');
+                  row.append(el('span', 'jpe-profile-k', `${k}：`), el('span', 'jpe-profile-v', v));
+                  lines.append(row);
+                }
+
+                const foot = el('div', 'jpe-profile-foot');
+                const detailBtn = el('button', 'jr-btn jpe-sm-btn', expandedProfileId === p.profileId ? (isZh ? '收起详情' : 'Hide') : (isZh ? '查看详情' : 'Details'));
+                detailBtn.type = 'button';
+                detailBtn.addEventListener('click', () => {
+                  expandedProfileId = expandedProfileId === p.profileId ? null : p.profileId;
+                  void renderProfilesView();
+                }, { signal: ctx.signal });
+                foot.append(el('span', 'jpe-profile-time', isZh ? `更新于 ${fmtTime(p.updatedAt)}` : `Updated ${fmtTime(p.updatedAt)}`), detailBtn);
+
+                card.append(head, lines);
+                if (p.note) card.append(el('div', 'jpe-profile-note', p.note));
+                card.append(foot);
+
+                if (expandedProfileId === p.profileId) {
+                  const detailBox = el('div', 'jpe-inline-detail');
+                  const detailRes = await ctx.invoke('profileDetail', [{ profileId: p.profileId }]);
+                  const prof = detailRes.profile || p;
+                  const diffInfo = detailRes.diffAgainstActive;
+                  for (const m of FIELD_META) {
+                    const block = el('div', 'jpe-drawer-block');
+                    block.append(
+                      el('div', 'jpe-drawer-label', `${m.label} (${m.key})`),
+                      el('p', 'jpe-drawer-text', prof.fields?.[m.key] || m.emptyHint),
+                    );
+                    detailBox.append(block);
+                  }
+                  if (diffInfo?.hasChanges && Array.isArray(diffInfo.changes) && diffInfo.changes.length) {
+                    const diffSec = el('div', 'jpe-drawer-block');
+                    diffSec.append(el('div', 'jpe-drawer-label', isZh ? '与当前生效配置的差异' : 'Diff against active'));
+                    for (const c of diffInfo.changes) {
+                      diffSec.append(
+                        el('div', 'jpe-hist-sub', c.label),
+                        el('div', 'jpe-diff-before', `${isZh ? '当前：' : 'Active: '}${c.before || '（空）'}`),
+                        el('div', 'jpe-diff-after', `${isZh ? '方案：' : 'Profile: '}${c.after || '（空）'}`),
+                      );
+                    }
+                    detailBox.append(diffSec);
+
+                    const actFoot = el('div', 'jpe-drawer-foot');
+                    let armed = false;
+                    const applyBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '应用此方案' : 'Apply profile');
+                    applyBtn.type = 'button';
+                    applyBtn.addEventListener('click', async () => {
+                      if (!armed) {
+                        armed = true;
+                        applyBtn.textContent = isZh ? '确认切换并自动备份？' : 'Confirm apply?';
+                        return;
+                      }
+                      applyBtn.disabled = true;
+                      try {
+                        const applied = await ctx.invoke('applyProfile', [{ profileId: p.profileId }]);
+                        setStatus(applied.note || applied.message || (isZh ? '已应用模型方案' : 'Profile applied'), 'ok');
+                        await renderProfilesView();
+                        await ctx.refresh?.();
+                      } catch (err) {
+                        setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                        applyBtn.disabled = false;
+                      }
+                    }, { signal: ctx.signal });
+                    actFoot.append(applyBtn);
+                    detailBox.append(actFoot);
+                  }
+                  card.append(detailBox);
+                }
+
+                grid.append(card);
+              }
+              profSec.append(grid);
+            }
+
+            bodyHost.replaceChildren(hero, curSec, profSec);
+          } catch (err) {
+            bodyHost.replaceChildren(el('div', 'jr-empty', why(TEXT[isZh ? 'zh' : 'en'], err)));
+          }
+        };
+
+        const renderHistoryView = async () => {
+          bodyHost.replaceChildren(el('div', 'jpe-empty', isZh ? '正在读取备份记录…' : 'Loading history…'));
+          try {
+            const res = await ctx.invoke('historyList', [{ limit: 50 }]);
+            const head = el('div', 'jpe-sec-head');
+            const title = el('div', 'jpe-sec-title', isZh ? `变更历史与备份（共 ${res.total} 条）` : `Change History (${res.total})`);
+            const refreshBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '刷新' : 'Refresh');
+            refreshBtn.type = 'button';
+            refreshBtn.addEventListener('click', () => void renderHistoryView(), { signal: ctx.signal });
+            head.append(title, refreshBtn);
+
+            const listHost = el('div', 'jpe-timeline');
+            if (!res.snapshots.length) {
+              listHost.append(el('div', 'jpe-empty', isZh ? '暂无变更记录。每次保存提示词、应用方案或切换模型时，都会在这里留下一份备份。' : 'No snapshots yet.'));
+            } else {
+              for (const item of res.snapshots) {
+                const card = el('div', 'jpe-hist-card');
+                const rowTop = el('div', 'jpe-hist-row');
+                const main = el('div', 'jpe-hist-main');
+
+                const top = el('div', 'jpe-hist-top');
+                const info = actLabel(item.action);
+                top.append(makeTag(info.label, info.cls), el('span', 'jpe-hist-time', fmtFull(item.createdAt)));
+                if (item.modelLabel) top.append(makeTag(item.modelLabel));
+                main.append(top);
+                if (item.reason) main.append(el('div', 'jpe-hist-reason', item.reason));
+                const fieldsTxt = (item.changedFields || []).length
+                  ? (isZh ? `改动字段：${item.changedFields.join('、')}` : `Changed: ${item.changedFields.join(', ')}`)
+                  : (isZh ? '无字段改动' : 'No fields changed');
+                main.append(el('div', 'jpe-hist-sub', fieldsTxt));
+
+                const detailBtn = el('button', 'jr-btn jpe-sm-btn', expandedSnapshotId === item.snapshotId ? (isZh ? '收起对比' : 'Hide diff') : (isZh ? '查看对比' : 'View diff'));
+                detailBtn.type = 'button';
+                detailBtn.addEventListener('click', () => {
+                  expandedSnapshotId = expandedSnapshotId === item.snapshotId ? null : item.snapshotId;
+                  void renderHistoryView();
+                }, { signal: ctx.signal });
+                rowTop.append(main, detailBtn);
+                card.append(rowTop);
+
+                if (expandedSnapshotId === item.snapshotId) {
+                  const detail = await ctx.invoke('historyDetail', [{ snapshotId: item.snapshotId }]);
+                  const snap = detail.snapshot;
+                  const detailBox = el('div', 'jpe-inline-detail');
+                  const changed = new Set(snap.changedFields || []);
+                  for (const m of FIELD_META) {
+                    if (changed.size > 0 && !changed.has(m.key)) continue;
+                    const block = el('div', 'jpe-drawer-block');
+                    block.append(
+                      el('div', 'jpe-drawer-label', `${m.label} (${m.key})`),
+                      el('div', 'jpe-diff-before', `${isZh ? '修改前：' : 'Before: '}${snap.before?.[m.key] || '（空）'}`),
+                      el('div', 'jpe-diff-after', `${isZh ? '修改后：' : 'After: '}${snap.after?.[m.key] || '（空）'}`),
+                    );
+                    detailBox.append(block);
+                  }
+                  const foot = el('div', 'jpe-drawer-foot');
+                  for (const [side, labelText] of [['before', isZh ? '恢复到修改前' : 'Restore before'], ['after', isZh ? '恢复到修改后' : 'Restore after']]) {
+                    let armed = false;
+                    const rbBtn = el('button', 'jr-btn jpe-sm-btn', labelText);
+                    rbBtn.type = 'button';
+                    rbBtn.addEventListener('click', async () => {
+                      if (!armed) {
+                        armed = true;
+                        rbBtn.textContent = isZh ? `确认${labelText}？（自动备份当前）` : `Confirm ${labelText}?`;
+                        return;
+                      }
+                      rbBtn.disabled = true;
+                      try {
+                        const rb = await ctx.invoke('rollback', [{ snapshotId: item.snapshotId, target: side }]);
+                        setStatus(rb.note || rb.message || (isZh ? '已回滚提示词' : 'Rolled back'), 'ok');
+                        await renderHistoryView();
+                        await ctx.refresh?.();
+                      } catch (err) {
+                        setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                        rbBtn.disabled = false;
+                      }
+                    }, { signal: ctx.signal });
+                    foot.append(rbBtn);
+                  }
+                  detailBox.append(foot);
+                  card.append(detailBox);
+                }
+
+                listHost.append(card);
+              }
+            }
+            bodyHost.replaceChildren(head, listHost);
+          } catch (err) {
+            bodyHost.replaceChildren(el('div', 'jr-empty', why(TEXT[isZh ? 'zh' : 'en'], err)));
+          }
+        };
+
+        const renderModulesView = async () => {
+          bodyHost.replaceChildren(el('div', 'jpe-empty', isZh ? '正在读取模块化提示词配置…' : 'Loading modular prompts…'));
+          try {
+            let state = await ctx.invoke('moduleLoad', [{}]);
+            let doc = structuredClone(state.document);
+            let latestPreview = null;
+            let selectedId = doc.modules[0]?.id ?? null;
+            let catFilter = '';
+            let previewCast = true;
+            let reqSeq = 0;
+
+            const CAT_NAMES = isZh
+              ? { identity: '固定身份', variation: '自由变化', presentation: '画面表现', quality: '质量保护' }
+              : { identity: 'Identity', variation: 'Variation', presentation: 'Presentation', quality: 'Quality' };
+            const MODE_NAMES = isZh
+              ? { fixed: '固定', scene: '随场景', random: '随机抽取', disabled: '禁用' }
+              : { fixed: 'Fixed', scene: 'Scene', random: 'Random', disabled: 'Disabled' };
+            const SCOPE_NAMES = isZh
+              ? { all: '所有照片', character: '有人出镜', landscape: '纯风景' }
+              : { all: 'All', character: 'Character', landscape: 'Landscape' };
+
+            const wrap = el('div', 'jpe-modules-wrap');
+
+            // 1) AI 待审阅草稿区
+            const draftHost = el('div');
+            const renderDraftBanner = () => {
+              draftHost.replaceChildren();
+              const pending = state.pending && state.pending.base === state.reviewRevision ? state.pending : null;
+              if (!pending) return;
+              const box = el('div', 'jpe-mod-draft-banner');
+              box.append(
+                el('div', 'jpe-sec-title', isZh ? '发现 AI 暂存的模块化草稿（待确认）' : 'Pending AI Module Draft'),
+              );
+              const beforeMap = new Map(state.document.modules.map((m) => [m.id, m]));
+              const afterMap = new Map(pending.document.modules.map((m) => [m.id, m]));
+              const diffIds = [...new Set([...beforeMap.keys(), ...afterMap.keys()])]
+                .filter((id) => JSON.stringify(beforeMap.get(id)) !== JSON.stringify(afterMap.get(id)));
+              for (const id of diffIds.slice(0, 10)) {
+                const a = beforeMap.get(id);
+                const b = afterMap.get(id);
+                const row = el('div', 'jpe-drawer-block');
+                row.append(
+                  el('div', 'jpe-drawer-label', `${b?.name ?? a?.name ?? id}（${!a ? '新增' : !b ? '删除' : '修改'}）`),
+                  el('div', 'jpe-diff-before', a ? `[${a.mode}/${a.enabled ? '启用' : '停用'}] ${a.prompt || a.candidates.join(' / ')}` : '（无）'),
+                  el('div', 'jpe-diff-after', b ? `[${b.mode}/${b.enabled ? '启用' : '停用'}] ${b.prompt || b.candidates.join(' / ')}` : '（删除）'),
+                );
+                box.append(row);
+              }
+              const btns = el('div', 'jpe-drawer-foot');
+              let armedApply = false;
+              const applyDraftBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '采纳并保存草稿' : 'Apply draft');
+              applyDraftBtn.type = 'button';
+              applyDraftBtn.addEventListener('click', async () => {
+                if (!armedApply) {
+                  armedApply = true;
+                  applyDraftBtn.textContent = isZh ? '确认覆盖当前配置？' : 'Confirm apply?';
+                  return;
+                }
+                applyDraftBtn.disabled = true;
+                try {
+                  await ctx.invoke('moduleSave', [{
+                    document: pending.document,
+                    revision: state.revision,
+                    pendingRevision: pending.revision,
+                  }]);
+                  setStatus(isZh ? '已采纳并保存 AI 模块草稿' : 'Draft saved', 'ok');
+                  await renderModulesView();
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                  applyDraftBtn.disabled = false;
+                }
+              }, { signal: ctx.signal });
+
+              let armedDiscard = false;
+              const discardBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '丢弃草稿' : 'Discard draft');
+              discardBtn.type = 'button';
+              discardBtn.addEventListener('click', async () => {
+                if (!armedDiscard) {
+                  armedDiscard = true;
+                  discardBtn.textContent = isZh ? '确认丢弃草稿？' : 'Confirm discard?';
+                  return;
+                }
+                discardBtn.disabled = true;
+                try {
+                  await ctx.invoke('moduleDiscardPending', [{ revision: pending.revision }]);
+                  setStatus(isZh ? 'AI 模块草稿已丢弃' : 'Draft discarded', 'info');
+                  await renderModulesView();
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                  discardBtn.disabled = false;
+                }
+              }, { signal: ctx.signal });
+              btns.append(discardBtn, applyDraftBtn);
+              box.append(btns);
+              draftHost.append(box);
+            };
+            renderDraftBanner();
+
+            // 2) 实时预览卡片
+            const previewCard = el('div', 'jpe-field-card');
+            const previewHead = el('div', 'jpe-field-head');
+            const previewMeta = el('div', 'jpe-sec-note', '');
+            const previewArea = el('textarea', 'jpe-mod-textarea');
+            previewArea.readOnly = true;
+            previewArea.rows = 8;
+            const previewCtrl = el('div', 'jpe-mod-row');
+            const castToggle = el('input');
+            castToggle.type = 'checkbox';
+            castToggle.checked = previewCast;
+            const castLabel = el('label', 'jpe-mod-check');
+            castLabel.append(castToggle, document.createTextNode(isZh ? '有人出镜（不勾选为纯风景）' : 'Character in frame'));
+            const refreshPreviewBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '刷新预览' : 'Refresh preview');
+            refreshPreviewBtn.type = 'button';
+            let armedTest = false;
+            const testShootBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '按当前预览测试生图' : 'Test shoot');
+            testShootBtn.type = 'button';
+            testShootBtn.disabled = true;
+            previewCtrl.append(castLabel, refreshPreviewBtn, testShootBtn);
+            previewHead.append(el('div', 'jpe-field-title', isZh ? '模块化生图正向提示词实时预览' : 'Live Prompt Preview'), previewMeta);
+            previewCard.append(previewHead, previewArea, previewCtrl);
+
+            const updatePreview = async () => {
+              const id = ++reqSeq;
+              armedTest = false;
+              testShootBtn.textContent = isZh ? '按当前预览测试生图' : 'Test shoot';
+              testShootBtn.disabled = true;
+              try {
+                const res = await ctx.invoke('modulePreview', [{ document: doc, cast: previewCast }]);
+                if (id !== reqSeq) return;
+                latestPreview = res;
+                previewArea.value = res.prompt || '';
+                const countTxt = `${(res.prompt || '').length} 字`;
+                const modeTxt = res.live ? (isZh ? '当前实景' : 'Live scene') : (isZh ? `示例场景（${res.reason || '未出门'}）` : 'Sample');
+                previewMeta.textContent = `${modeTxt} · ${countTxt} · 命中 ${(res.used || []).length} 模块`;
+                testShootBtn.disabled = !(res.live && res.prompt);
+              } catch (err) {
+                if (id !== reqSeq) return;
+                latestPreview = null;
+                previewArea.value = '';
+                previewMeta.textContent = err instanceof Error ? err.message : String(err);
+              }
+            };
+            castToggle.addEventListener('change', () => {
+              previewCast = castToggle.checked;
+              void updatePreview();
+            }, { signal: ctx.signal });
+            refreshPreviewBtn.addEventListener('click', () => void updatePreview(), { signal: ctx.signal });
+            testShootBtn.addEventListener('click', async () => {
+              const snap = latestPreview;
+              if (!snap?.live || !snap.prompt) return;
+              if (!armedTest) {
+                armedTest = true;
+                testShootBtn.textContent = isZh ? '确认调用后端生图？' : 'Confirm test shoot?';
+                return;
+              }
+              testShootBtn.disabled = true;
+              try {
+                const r = await ctx.invoke('moduleTest', [{
+                  document: doc,
+                  cast: previewCast,
+                  expectedPrompt: snap.prompt,
+                  expectedModel: snap.model || '',
+                  expectedCaptureKey: snap.captureKey || '',
+                }]);
+                setStatus(r.title ? `测试照片已生成：${r.title}` : '测试照片已生成', 'ok');
+              } catch (err) {
+                setStatus(err instanceof Error ? err.message : String(err), 'bad');
+              } finally {
+                armedTest = false;
+                testShootBtn.textContent = isZh ? '按当前预览测试生图' : 'Test shoot';
+                testShootBtn.disabled = false;
+              }
+            }, { signal: ctx.signal });
+
+            // 3) 全局开关、策略、保存差异审阅与模板栏
+            const ctrlCard = el('div', 'jpe-field-card');
+            const topRow = el('div', 'jpe-mod-row');
+            const enabledChk = el('input');
+            enabledChk.type = 'checkbox';
+            enabledChk.checked = Boolean(doc.enabled);
+            const enabledLbl = el('label', 'jpe-mod-check');
+            enabledLbl.append(enabledChk, document.createTextNode(isZh ? '启用模块化生图' : 'Enable modular prompts'));
+            const stratSel = el('select', 'jpe-mod-input');
+            for (const [val, txt] of [['modules', isZh ? '仅模块' : 'Modules only'], ['combined', isZh ? '原三项 + 模块' : 'Legacy 3 + modules']]) {
+              const opt = el('option', '', txt);
+              opt.value = val;
+              stratSel.append(opt);
+            }
+            stratSel.value = doc.strategy || 'modules';
+            const modelInp = el('input', 'jpe-mod-input');
+            modelInp.value = doc.model || '';
+            modelInp.placeholder = isZh ? '绑定模型（留空适用全部）' : 'Model filter (blank=all)';
+            const restoreBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '恢复20项默认' : 'Defaults');
+            restoreBtn.type = 'button';
+            const addModBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '新增模块' : 'Add module');
+            addModBtn.type = 'button';
+            const reviewSaveBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '审阅并保存' : 'Review & Save');
+            reviewSaveBtn.type = 'button';
+
+            const saveDiffHost = el('div');
+            const renderSaveReview = async () => {
+              saveDiffHost.replaceChildren();
+              let validated;
+              try {
+                validated = await ctx.invoke('moduleValidate', [{ document: doc }]);
+              } catch (err) {
+                setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                return;
+              }
+              const box = el('div', 'jpe-inline-detail');
+              const beforeMap = new Map(state.document.modules.map((m) => [m.id, m]));
+              const afterMap = new Map(validated.modules.map((m) => [m.id, m]));
+              const diffIds = [...new Set([...beforeMap.keys(), ...afterMap.keys()])]
+                .filter((id) => JSON.stringify(beforeMap.get(id)) !== JSON.stringify(afterMap.get(id)));
+              const metaChanged = state.document.enabled !== validated.enabled
+                || state.document.strategy !== validated.strategy
+                || state.document.model !== validated.model;
+              if (!metaChanged && !diffIds.length && state.revision !== null) {
+                setStatus(isZh ? '没有任何需要保存的改动' : 'No changes to save', 'info');
+                return;
+              }
+              box.append(el('div', 'jpe-drawer-label', isZh
+                ? `准备保存：启用=${validated.enabled ? '是' : '否'} · 策略=${validated.strategy} · 变更模块 ${diffIds.length} 项`
+                : `Changes: enabled=${validated.enabled}, modified=${diffIds.length}`));
+              for (const id of diffIds.slice(0, 8)) {
+                const a = beforeMap.get(id);
+                const b = afterMap.get(id);
+                box.append(el('div', 'jpe-hist-sub', `· ${b?.name ?? a?.name ?? id}（${!a ? '新增' : !b ? '删除' : '修改'}）`));
+              }
+              const btns = el('div', 'jpe-drawer-foot');
+              const cancelBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '取消' : 'Cancel');
+              cancelBtn.type = 'button';
+              cancelBtn.addEventListener('click', () => saveDiffHost.replaceChildren(), { signal: ctx.signal });
+              const confirmBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '确认写入生效' : 'Confirm Save');
+              confirmBtn.type = 'button';
+              confirmBtn.addEventListener('click', async () => {
+                confirmBtn.disabled = true;
+                try {
+                  await ctx.invoke('moduleSave', [{ document: validated, revision: state.revision }]);
+                  setStatus(validated.enabled ? '模块化提示词已保存并生效' : '已保存（模块化未启用）', 'ok');
+                  await renderModulesView();
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                  confirmBtn.disabled = false;
+                }
+              }, { signal: ctx.signal });
+              btns.append(cancelBtn, confirmBtn);
+              box.append(btns);
+              saveDiffHost.append(box);
+            };
+
+            enabledChk.addEventListener('change', () => { doc.enabled = enabledChk.checked; void updatePreview(); }, { signal: ctx.signal });
+            stratSel.addEventListener('change', () => { doc.strategy = stratSel.value; void updatePreview(); }, { signal: ctx.signal });
+            modelInp.addEventListener('input', () => { doc.model = modelInp.value.trim(); }, { signal: ctx.signal });
+            restoreBtn.addEventListener('click', async () => {
+              const defs = await ctx.invoke('moduleDefaults', [{}]);
+              doc = structuredClone(defs);
+              doc.enabled = enabledChk.checked;
+              selectedId = doc.modules[0]?.id ?? null;
+              renderEditorAndList();
+              void updatePreview();
+              setStatus(isZh ? '已载入 20 项通用默认模块（点击“审阅并保存”后生效）' : 'Loaded defaults', 'info');
+            }, { signal: ctx.signal });
+            reviewSaveBtn.addEventListener('click', () => void renderSaveReview(), { signal: ctx.signal });
+
+            topRow.append(enabledLbl, stratSel, modelInp, restoreBtn, addModBtn, reviewSaveBtn);
+
+            // 模板行
+            const tplRow = el('div', 'jpe-mod-row');
+            const tplSel = el('select', 'jpe-mod-input');
+            const fillTplSelect = () => {
+              tplSel.replaceChildren();
+              tplSel.append(el('option', '', isZh ? '选择模板…' : 'Select template…'));
+              for (const k of Object.keys(state.templates || {})) {
+                const o = el('option', '', k);
+                o.value = k;
+                tplSel.append(o);
+              }
+            };
+            fillTplSelect();
+            const loadTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '载入模板' : 'Load');
+            loadTplBtn.type = 'button';
+            loadTplBtn.addEventListener('click', () => {
+              const key = tplSel.value;
+              if (key && state.templates?.[key]) {
+                doc = structuredClone(state.templates[key]);
+                enabledChk.checked = doc.enabled;
+                stratSel.value = doc.strategy || 'modules';
+                modelInp.value = doc.model || '';
+                selectedId = doc.modules[0]?.id ?? null;
+                renderEditorAndList();
+                void updatePreview();
+              }
+            }, { signal: ctx.signal });
+            const delTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '删除模板' : 'Delete');
+            delTplBtn.type = 'button';
+            delTplBtn.addEventListener('click', async () => {
+              const key = tplSel.value;
+              if (!key || !state.templates?.[key]) return;
+              state.templates = await ctx.invoke('moduleTemplate', [{ name: key, remove: true }]);
+              fillTplSelect();
+              setStatus(`已删除模板「${key}」`, 'info');
+            }, { signal: ctx.signal });
+            const newTplInp = el('input', 'jpe-mod-input');
+            newTplInp.placeholder = isZh ? '新模板名称' : 'Template name';
+            const saveTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '另存模板' : 'Save template');
+            saveTplBtn.type = 'button';
+            saveTplBtn.addEventListener('click', async () => {
+              const name = newTplInp.value.trim();
+              if (!name) return;
+              state.templates = await ctx.invoke('moduleTemplate', [{ name, document: doc }]);
+              newTplInp.value = '';
+              fillTplSelect();
+              tplSel.value = name;
+              setStatus(`已保存模板「${name}」`, 'ok');
+            }, { signal: ctx.signal });
+            tplRow.append(tplSel, loadTplBtn, delTplBtn, newTplInp, saveTplBtn);
+            ctrlCard.append(topRow, tplRow, saveDiffHost);
+
+            // 4) 四分组模块列表 + 编辑器
+            const layout = el('div', 'jpe-mod-layout');
+            const listCol = el('div', 'jpe-mod-list-col');
+            const editCol = el('div', 'jpe-mod-edit-col');
+            const catSel = el('select', 'jpe-mod-input');
+            for (const [val, txt] of [['', isZh ? '全部分类' : 'All categories'], ...Object.entries(CAT_NAMES)]) {
+              const o = el('option', '', txt);
+              o.value = val;
+              catSel.append(o);
+            }
+            const listScroll = el('div', 'jpe-mod-list');
+            listCol.append(catSel, listScroll);
+            layout.append(listCol, editCol);
+
+            const renderEditor = () => {
+              editCol.replaceChildren();
+              const idx = doc.modules.findIndex((m) => m.id === selectedId);
+              if (idx < 0) {
+                editCol.append(el('div', 'jpe-empty', isZh ? '点击左侧模块进行编辑或调整顺序' : 'Select a module'));
+                return;
+              }
+              const mod = doc.modules[idx];
+              const head = el('div', 'jpe-field-head');
+              head.append(el('div', 'jpe-field-title', `${mod.name} (${mod.id})`));
+              const grid = el('div', 'jpe-mod-grid');
+              const makeSel = (labelTxt, map, cur, onChange) => {
+                const wrapLbl = el('label', 'jpe-mod-field');
+                wrapLbl.append(el('span', 'jpe-sec-note', labelTxt));
+                const s = el('select', 'jpe-mod-input');
+                for (const [k, v] of Object.entries(map)) {
+                  const o = el('option', '', v);
+                  o.value = k;
+                  s.append(o);
+                }
+                s.value = cur;
+                s.addEventListener('change', () => onChange(s.value), { signal: ctx.signal });
+                wrapLbl.append(s);
+                return wrapLbl;
+              };
+              const makeInp = (labelTxt, val, type, onInput) => {
+                const wrapLbl = el('label', 'jpe-mod-field');
+                wrapLbl.append(el('span', 'jpe-sec-note', labelTxt));
+                const inp = el('input', 'jpe-mod-input');
+                if (type) inp.type = type;
+                inp.value = String(val ?? '');
+                inp.addEventListener('input', () => onInput(inp.value), { signal: ctx.signal });
+                wrapLbl.append(inp);
+                return wrapLbl;
+              };
+              grid.append(
+                makeInp(isZh ? '模块名称' : 'Name', mod.name, 'text', (v) => { mod.name = v; renderListOnly(); }),
+                makeInp(isZh ? '字段 ID（字母开头）' : 'ID', mod.id, 'text', (v) => {
+                  const trimmed = v.trim();
+                  if (trimmed) { mod.id = trimmed; selectedId = trimmed; }
+                }),
+                makeSel(isZh ? '分类' : 'Category', CAT_NAMES, mod.category, (v) => { mod.category = v; renderListOnly(); }),
+                makeSel(isZh ? '适用范围' : 'Scope', SCOPE_NAMES, mod.scope, (v) => { mod.scope = v; renderListOnly(); void updatePreview(); }),
+                makeSel(isZh ? '生成模式' : 'Mode', MODE_NAMES, mod.mode, (v) => { mod.mode = v; renderEditor(); void updatePreview(); }),
+                makeInp(isZh ? '优先级（大值先拼）' : 'Priority', mod.priority, 'number', (v) => {
+                  const n = Number.parseInt(v, 10);
+                  if (Number.isFinite(n)) { mod.priority = n; void updatePreview(); }
+                }),
+              );
+
+              const promptBox = el('label', 'jpe-mod-field');
+              promptBox.append(el('span', 'jpe-sec-note', mod.mode === 'random'
+                ? (isZh ? '随机候选池（每行一条）' : 'Random candidates (one per line)')
+                : (isZh ? '提示词正文（随场景模式支持 {{city}}/{{place}}/{{weather}}/{{season}}/{{activity}}/{{mood}}/{{date}}/{{time}}/{{subject}}）' : 'Prompt text')));
+              const ta = el('textarea', 'jpe-mod-textarea');
+              ta.rows = 5;
+              ta.value = mod.mode === 'random' ? (mod.candidates || []).join('\n') : (mod.prompt || '');
+              ta.addEventListener('input', () => {
+                if (mod.mode === 'random') mod.candidates = ta.value.split(/\r?\n/).filter((x) => x.trim());
+                else mod.prompt = ta.value;
+                void updatePreview();
+              }, { signal: ctx.signal });
+              promptBox.append(ta);
+
+              const foot = el('div', 'jpe-mod-row');
+              const upBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '上移' : 'Up');
+              upBtn.type = 'button';
+              upBtn.disabled = idx === 0;
+              upBtn.addEventListener('click', () => {
+                [doc.modules[idx - 1], doc.modules[idx]] = [doc.modules[idx], doc.modules[idx - 1]];
+                renderEditorAndList();
+                void updatePreview();
+              }, { signal: ctx.signal });
+              const dnBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '下移' : 'Down');
+              dnBtn.type = 'button';
+              dnBtn.disabled = idx === doc.modules.length - 1;
+              dnBtn.addEventListener('click', () => {
+                [doc.modules[idx + 1], doc.modules[idx]] = [doc.modules[idx], doc.modules[idx + 1]];
+                renderEditorAndList();
+                void updatePreview();
+              }, { signal: ctx.signal });
+              const delBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '删除模块' : 'Delete');
+              delBtn.type = 'button';
+              delBtn.addEventListener('click', () => {
+                doc.modules.splice(idx, 1);
+                selectedId = doc.modules[0]?.id ?? null;
+                renderEditorAndList();
+                void updatePreview();
+              }, { signal: ctx.signal });
+              foot.append(upBtn, dnBtn, delBtn);
+              editCol.append(head, grid, promptBox, foot);
+            };
+
+            const renderListOnly = () => {
+              listScroll.replaceChildren();
+              for (const mod of doc.modules) {
+                if (catFilter && mod.category !== catFilter) continue;
+                const item = el('div', `jpe-mod-item${mod.id === selectedId ? ' is-selected' : ''}`);
+                const chk = el('input');
+                chk.type = 'checkbox';
+                chk.checked = Boolean(mod.enabled);
+                chk.addEventListener('change', () => {
+                  mod.enabled = chk.checked;
+                  renderListOnly();
+                  void updatePreview();
+                }, { signal: ctx.signal });
+                const pick = el('button', 'jpe-mod-pick');
+                pick.type = 'button';
+                pick.append(
+                  el('span', 'jpe-mod-pick-name', mod.name || mod.id),
+                  el('span', 'jpe-sec-note', `${CAT_NAMES[mod.category] || mod.category} · ${MODE_NAMES[mod.mode] || mod.mode}`),
+                );
+                pick.addEventListener('click', () => {
+                  selectedId = mod.id;
+                  renderEditorAndList();
+                }, { signal: ctx.signal });
+                item.append(chk, pick);
+                listScroll.append(item);
+              }
+            };
+
+            const renderEditorAndList = () => {
+              renderListOnly();
+              renderEditor();
+            };
+
+            catSel.addEventListener('change', () => {
+              catFilter = catSel.value;
+              renderListOnly();
+            }, { signal: ctx.signal });
+            addModBtn.addEventListener('click', () => {
+              let seq = 1;
+              while (doc.modules.some((m) => m.id === `customModule${seq}`)) seq += 1;
+              const newMod = {
+                id: `customModule${seq}`,
+                name: `自定义模块 ${seq}`,
+                category: catFilter || 'variation',
+                scope: 'all',
+                mode: 'scene',
+                priority: 0,
+                enabled: true,
+                prompt: '',
+                candidates: [],
+              };
+              doc.modules.push(newMod);
+              selectedId = newMod.id;
+              renderEditorAndList();
+              void updatePreview();
+            }, { signal: ctx.signal });
+
+            renderEditorAndList();
+            wrap.append(draftHost, previewCard, ctrlCard, layout);
+            bodyHost.replaceChildren(wrap);
+            void updatePreview();
+          } catch (err) {
+            bodyHost.replaceChildren(el('div', 'jr-empty', why(TEXT[isZh ? 'zh' : 'en'], err)));
+          }
+        };
+
+        const switchTab = (next) => {
+          activeTab = next;
+          toggleCls(tabProfilesBtn, 'on', next === 'profiles');
+          toggleCls(tabModulesBtn, 'on', next === 'modules');
+          toggleCls(tabHistoryBtn, 'on', next === 'history');
+          setStatus('');
+          if (next === 'profiles') void renderProfilesView();
+          else if (next === 'modules') void renderModulesView();
+          else void renderHistoryView();
+        };
+
+        tabProfilesBtn.addEventListener('click', () => switchTab('profiles'), { signal: ctx.signal });
+        tabModulesBtn.addEventListener('click', () => switchTab('modules'), { signal: ctx.signal });
+        tabHistoryBtn.addEventListener('click', () => switchTab('history'), { signal: ctx.signal });
+
+        await renderProfilesView();
       },
     },
   },

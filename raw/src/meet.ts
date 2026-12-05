@@ -21,6 +21,25 @@
  * 想做社交，那得另起一个东西，不能从这儿慢慢长出去。
  */
 
+import {
+  hubAcceptInvite,
+  hubAckTakenInvites,
+  hubFetchCards,
+  hubFetchFootprints,
+  hubFetchProfiles,
+  hubFetchSignposts,
+  hubFetchStatus,
+  hubFindNeighbors,
+  hubListInvites,
+  hubMyTakenInvites,
+  hubPutCard,
+  hubPutProfile,
+  hubReportFootprint,
+  hubReportPresence,
+  hubReportSignpost,
+  hubSendInvite,
+} from './hub-client.ts';
+
 /** 碰面用的时段。四档够粗，不会「错开六小时也算一起吃饭」。 */
 export type Slot = 'morning' | 'afternoon' | 'evening' | 'night';
 
@@ -41,10 +60,16 @@ export interface Neighbor {
 export interface MeetOptions {
   /** 服务器根地址。留空 = 这个功能整个不工作。 */
   readonly url: string;
-  /** 她的匿名标识。本地随机生成一次，不跟账号、不跟硬件绑。 */
+  /** 她的匿名标识（老服为 hex uid；Hub 模式为 petId）。 */
   readonly uid: string;
   /** 宠物名。**唯一会被别人看见的字段。** */
   readonly pet: string;
+  /** 运行模式：'legacy'（默认老服）或 'hub'（Hub v1.2）。 */
+  readonly mode?: 'legacy' | 'hub';
+  /** Hub 模式 Bearer 令牌。 */
+  readonly token?: string;
+  /** Hub 模式统一宠物 ID。 */
+  readonly petId?: string;
 }
 
 /** 一次碰面最多几个人 —— 含她自己。 */
@@ -162,6 +187,121 @@ const endpointOf = (url: string): string => {
   return base.endsWith('/sight') ? base : `${base}/sight`;
 };
 
+/* ---------------- 多台（L0 / 2026-11-21） ---------------- */
+
+/**
+ * 一台电脑最多连几个城。
+ *
+ * 写死，不进设置页。理由：15 个网络口 × N，每加一台就多一轮请求；
+ * 3 台已经够「自己的城 + 两座想逛的城」，再多用户也说不清哪个是首选。
+ */
+export const MEET_MAX_TARGETS = 3;
+
+export interface MeetTargetsFix {
+  /** 实际会连的地址（已归一化、去重、截到 `MEET_MAX_TARGETS`）。空＝一台都没有。 */
+  readonly bases: string[];
+  /** 去重后的合法地址总数 —— 可能大于 `bases.length`。 */
+  readonly total: number;
+  /** 「补了 https://」这类整理说明，语义与 `MeetUrlFix.fixed` 一致。 */
+  readonly fixed: string;
+  /** 给主面板看的提示：只连第一台 / 有地址没连上。空串＝没什么要说的。 */
+  readonly note: string;
+  /** 一条合法地址都没有时的原因。空串＝没填（不是错）。 */
+  readonly error: string;
+}
+
+/** 去重键：`origin + pathname`，所以 `https://a` 与 `https://a/` 是同一条。 */
+const baseKey = (base: string): string => {
+  try {
+    const u = new URL(base);
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return base;
+  }
+};
+
+const hostOf = (base: string): string => {
+  try {
+    return new URL(base).host;
+  } catch {
+    return base;
+  }
+};
+
+/**
+ * 把「碰面服务器」那一栏拆成一组地址。
+ *
+ * ## 为什么要单独一层（2026-11-21）
+ *
+ * 用户被要求「自己建一台东莞服务器」时，一台是不够的 —— 他既想连自己的城，
+ * 又不想和主池断开。配置层先认多值，以后真接联邦才不用迁配置。
+ *
+ * **纯函数，不读盘、不生成 uid。** 面板的渲染路径要判「这一栏到底能不能用」，
+ * 走 `meetOptions()` 会在里面触发 `meetUid()` 写文件 —— 每开一次面板写一次盘。
+ *
+ * 几件容易错的事：
+ * - **`meetUrl` 可能整个缺项**（老版本升级上来、用户手改过 `config.json`）。
+ *   2026-11-05 长跑模拟抓到过：少这一项时 `.trim()` 直接抛，而每个巡检都会调它，
+ *   表现是整趟旅行停摆、日志里一秒一条 `Cannot read properties of undefined`。
+ *   所以这里一律 `String(v ?? '')` —— 缺一项不该等于扩展不能工作。
+ * - 末尾多一个逗号 (`https://a,`) 会切出空项，空项被 `normalizeMeetUrl`
+ *   当成「没填」放行 —— 必须 `.filter(Boolean)`，否则它混进 `bases`。
+ * - 数组项里也可能写着逗号（手改 `config.json` 时把两条塞进一个字符串），
+ *   所以数组的每一项还要再切一次。
+ * - 全部非法 ≠ 没填。前者要说原因，后者什么都不说。
+ */
+export function normalizeMeetTargets(raw: unknown): MeetTargetsFix {
+  const chunks: string[] = [];
+  const feed = (v: unknown) => {
+    for (const piece of String(v ?? '').split(/[\s,，;；]+/)) chunks.push(piece);
+  };
+  if (Array.isArray(raw)) raw.forEach(feed);
+  else feed(raw);
+
+  const items = chunks.map((s) => clean(s)).filter(Boolean);
+  if (!items.length) return { bases: [], total: 0, fixed: '', note: '', error: '' };
+
+  const bases: string[] = [];
+  const seen = new Set<string>();
+  const fixes: string[] = [];
+  const errors: string[] = [];
+  for (const item of items) {
+    const one = normalizeMeetUrl(item);
+    if (one.error) {
+      errors.push(one.error);
+      continue;
+    }
+    if (!one.base) continue; // 纯空白项：normalizeMeetUrl 的「没填」语义
+    const key = baseKey(one.base);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    bases.push(one.base);
+    if (one.fixed && !fixes.includes(one.fixed)) fixes.push(one.fixed);
+  }
+
+  if (!bases.length) {
+    return {
+      bases: [],
+      total: 0,
+      fixed: '',
+      note: '',
+      error: errors[0] ?? '这一栏里的地址都读不成网址',
+    };
+  }
+
+  const total = bases.length;
+  const take = bases.slice(0, MEET_MAX_TARGETS);
+  const bits: string[] = [];
+  if (total > 1) {
+    bits.push(total > MEET_MAX_TARGETS
+      ? `目前只连第一台：${hostOf(take[0])}（一共 ${total} 个地址，一台电脑最多连 ${MEET_MAX_TARGETS} 个城）`
+      : `目前只连第一台：${hostOf(take[0])}（另外 ${total - 1} 个地址先没用上）`);
+  }
+  if (errors.length) bits.push(`另有 ${errors.length} 个地址读不成网址，没用上`);
+
+  return { bases: take, total, fixed: fixes.join('，'), note: bits.join('；'), error: '' };
+}
+
 /**
  * 一个网络异常，说成人话。
  *
@@ -219,17 +359,36 @@ const netFail = (e: unknown): string => `没连上碰面服务器 —— ${expla
  * 同一 uid、同城、同日、同时段只留一条（服务端 upsert），所以她一天里
  * 在城里换几个地方，最后留下的是最后一次 —— 那正是「这会儿她在哪」。
  *
- * **失败返回 false，不抛。** 服务器挂了不该影响她旅行。
+ * **失败不抛，返回原因。** 服务器挂了不该影响她旅行。
+ *
+ * ## 为什么不是 boolean（2026-11-23）
+ *
+ * 原来只回 true/false，调用方那条 warn 只能写死一句「碰面服务器没回 200」。
+ * 而这一句把两种完全不同的失败混成了一种：服务器真的回了 500（它自己的事），
+ * 和请求根本没到（DNS、证书、断网、超时 —— 他的事）。zzy1053 那两天的日志
+ * 里全是这句，他自己看不出该去 Cloudflare 面板还是该查本机网络。
+ *
+ * `why` 只在失败时非空，写的就是**能确认的那件事**。
  */
+export interface ReportResult {
+  readonly ok: boolean;
+  /** 失败原因（一句人话）。成功时为空串。 */
+  readonly why: string;
+}
+
 export async function reportPresence(
   opt: MeetOptions,
   cityId: string,
   dateKey: string,
   slot: Slot,
   doing: string,
-): Promise<boolean> {
+): Promise<ReportResult> {
   const url = clean(opt.url);
-  if (!url || !clean(opt.uid) || !clean(opt.pet)) return false;
+  if (!url) return { ok: false, why: '没填碰面服务器地址' };
+  if (opt.mode === 'hub' && opt.token) {
+    return hubReportPresence(url, opt.token, cityId, dateKey, slot, doing);
+  }
+  if (!clean(opt.uid) || !clean(opt.pet)) return { ok: false, why: '缺 uid 或宠物名，这一条没法发' };
   try {
     const res = await fetch(`${endpointOf(url)}`, {
       method: 'POST',
@@ -244,9 +403,15 @@ export async function reportPresence(
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    return res.ok;
-  } catch {
-    return false;
+    if (res.ok) return { ok: true, why: '' };
+    /*
+     * 服务端明确回了一个非 2xx。这是**对面的事**，但状态码必须带出来 ——
+     * 500 和 429 是两个完全不同的故事（自己炸了 / 被限流）。
+     */
+    const tail = res.statusText ? ` ${res.statusText}` : '';
+    return { ok: false, why: `服务器回了 ${res.status}${tail}` };
+  } catch (e) {
+    return { ok: false, why: `请求没发出去 —— ${explainNet(e)}` };
   }
 }
 
@@ -302,8 +467,13 @@ export async function findNeighbors(
    * 那边现在四个时段全查再合并，见 `matesHere` 的注释。
    */
   limit = MEET_MAX - 1,
+  /** 可选回溯窗口（毫秒）；未传则走服务端默认（2 小时）。见面判定传 24 小时。 */
+  windowMs?: number,
 ): Promise<NeighborBoard> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFindNeighbors(url, opt.token, clean(opt.pet), cityId, slot, limit, windowMs);
+  }
   if (!url || !clean(opt.uid)) return { list: [], pool: 0, here: 0, ok: false };
   /*
    * **不再传 `date`（2026-11-10）。**
@@ -318,6 +488,9 @@ export async function findNeighbors(
     slot,
     exclude: clean(opt.uid),
     limit: String(limit),
+    ...(windowMs !== undefined && Number.isFinite(windowMs) && windowMs > 0
+      ? { window: String(Math.round(windowMs)) }
+      : {}),
   });
   try {
     const res = await fetch(`${endpointOf(url)}?${q}`, {
@@ -375,6 +548,9 @@ export async function reportFootprint(
   /* `meetOptions()` 在没配服务器时返回 null —— 直接读 `opt.url` 会把她到站的整条链路炸掉。 */
   if (!opt) return false;
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubReportFootprint(url, opt.token, cityId);
+  }
   if (!url || !clean(opt.uid)) return false;
   try {
     const res = await fetch(`${endpointOf(url)}/footprints`, {
@@ -399,6 +575,9 @@ export async function reportFootprint(
 export async function fetchFootprints(opt: MeetOptions | null): Promise<Footprint[]> {
   if (!opt) return [];
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFetchFootprints(url, opt.token);
+  }
   if (!url || !clean(opt.uid)) return [];
   try {
     const q = new URLSearchParams({ uid: clean(opt.uid) });
@@ -445,6 +624,9 @@ export async function reportSignpost(
 ): Promise<boolean> {
   if (!opt) return false;
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubReportSignpost(url, opt.token, cityId, text);
+  }
   if (!url || !clean(opt.uid) || !clean(opt.pet)) return false;
   try {
     const res = await fetch(`${endpointOf(url)}/signposts`, {
@@ -476,6 +658,9 @@ export async function fetchSignposts(
 ): Promise<Signpost[]> {
   if (!opt) return [];
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFetchSignposts(url, opt.token, cityId);
+  }
   if (!url || !clean(opt.uid)) return [];
   try {
     const q = new URLSearchParams({ city: cityId, exclude: clean(opt.uid) });
@@ -506,6 +691,7 @@ export async function fetchSignposts(
  */
 export interface Invite {
   readonly id: string;
+  readonly petId?: string;
   readonly pet: string;
   readonly to: string;
   readonly days: number;
@@ -525,6 +711,35 @@ export interface Invite {
    * 并说清原因。否则她会答应一桩永远兑现不了的约定。
    */
   readonly pace: number;
+  /**
+   * 发起方打算怎么去（2026-11-25）。**空 = 没挑，或老服务端 / 老数据。**
+   *
+   * 存的是对方那边的显示名（「火车」「自驾」），不是 id —— 载具表在客户端，
+   * 双方版本不同时 id 可能对不上，而显示名对方自己建的时候就挑好了。
+   *
+   * 它**不构成约定**：票各买各的，她怎么去由她自己定。
+   * 这条字段的作用只是让接的人在按下「接」之前知道「这一趟大概是什么走法」。
+   */
+  readonly mode: string;
+  /**
+   * 发起这条邀约时她在哪座城（2026-11-25）。**空 = 老服务端没回这一格。**
+   *
+   * 邀约从这一天起是全服可见的，接的人得知道「要先往哪儿去」——
+   * 碰头城在她脚下时，就是要先去这座城汇合。
+   */
+  readonly fromCity: string;
+  /**
+   * 发这条邀约的鱼，当时就在她脚下这座城。**只用于界面上标一句「同城」**，
+   * 不参与可见性（全服都能看见，排序也不再按这个来）。
+   */
+  readonly near: boolean;
+  /**
+   * 这条是什么时候发的（ISO，2026-11-25）。**空 = 老服务端没回这一格。**
+   *
+   * 邀约只挂 24 小时，不写「多久之前发的」，接的人分不清「刚发的」和「快过期了」——
+   * 这两件事对他要不要现在动身的影响完全相反。
+   */
+  readonly postedAt: string;
 }
 
 /**
@@ -622,14 +837,47 @@ const toInvite = (x: unknown): Invite | null => {
     note: flat(o.note, 60),
     meetCity: meetOf(o.meet, to),
     pace: paceOf(o.pace),
+    /* 老服务端不回这一格 —— 解析成空串，界面上就是「没写怎么去」。 */
+    mode: flat(o.mode, 40),
+    /* 出发城同理：老服务端不回就是空串，界面不显示那一行。 */
+    fromCity: flat(o.from, 40),
+    near: o.near === true,
+    postedAt: typeof o.at === 'string' ? o.at.slice(0, 40) : '',
   };
 };
 
-/** 一次最多看三条 —— 服务端也只会回这么多，这里再挡一道，防止老服务端回整池。 */
+/**
+ * 一次最多看六条 —— 服务端也只会回这么多，这里再挡一道，防止老服务端回整池。
+ *
+ * 2026-11-25：从三条放到六条。三条是同城优先时代的窗口大小，全服可见之后
+ * 三条太窄了 —— 一次只能看三条的话，她很难碰上「正好也要去那儿」的那条。
+ */
 const toInvites = (raw: unknown): Invite[] => {
   const list = Array.isArray(raw) ? raw : [];
-  return list.map(toInvite).filter((x): x is Invite => x !== null).slice(0, 3);
+  return list.map(toInvite).filter((x): x is Invite => x !== null).slice(0, 6);
 };
+
+/**
+ * 把发布时间说成「多久之前」。**纯函数，好测。**
+ *
+ * 为什么这件事要紧：邀约只挂 24 小时，「刚发的一条」和「23 小时前的一条」
+ * 对想接的人意味着完全不同的事 —— 一个可以从容收拾，一个得现在就动身。
+ *
+ * **不封顶、不美化**：万一服务端与本机时钟差了几个小时，也如实说成「N 天前」，
+ * 不要为了「看起来合理」把它掰回 23 小时以内。时钟差是事实，藏起来只会让人算错。
+ */
+export function agoText(iso: string, now: Date): string {
+  const t = Date.parse(String(iso || ''));
+  if (!Number.isFinite(t)) return '';
+  const ms = now.getTime() - t;
+  /* 负数 = 服务端比本机快了几秒（或刚发完时钟回跳）。说「刚刚」，不写「-3 分钟前」。 */
+  if (!Number.isFinite(ms) || ms < 60_000) return '刚刚';
+  const min = Math.floor(ms / 60_000);
+  if (min < 60) return `${min} 分钟前`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h} 小时前`;
+  return `${Math.floor(h / 24)} 天前`;
+}
 
 /**
  * 服务端那边先说了什么，就按它说的来。
@@ -732,6 +980,14 @@ export async function sendInvite(
     readonly meetCity?: string;
     /** 她那边的世界流速。传了别人才知道能不能赴约。 */
     readonly pace?: number;
+    /**
+     * 打算怎么去（2026-11-25）。空 = 没挑。
+     *
+     * 2026-11-25 之前这个方法把方式拼在 `note` 前面（`火车·一起去看…`）——
+     * 那是「协议里没这一格」时的临时办法，代价是对方的正文里混进了结构性数据。
+     * 现在协议有了真字段，正文就只存正文。
+     */
+    readonly mode?: string;
   },
 ): Promise<{ ok: true; id: string } | InviteFail> {
   const fromCityId = args.from;
@@ -742,7 +998,12 @@ export async function sendInvite(
   const meetCity = clean(args.meetCity ?? '');
   const meet = meetCity && meetCity !== toCityId ? meetCity : '';
   const pace = Math.min(240, Math.max(1, Math.round(Number(args.pace) || 1)));
+  /* 怎么去：跟 note 一样压成一行、限长。空串是合法的（就是没挑）。 */
+  const mode = flat(args.mode ?? '', 40);
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubSendInvite(url, opt.token, args);
+  }
   if (!url || !clean(opt.uid) || !clean(opt.pet)) return { ok: false, reason: '没配碰面服务器' };
   try {
     const res = await fetch(`${endpointOf(url)}/invite`, {
@@ -758,6 +1019,7 @@ export async function sendInvite(
         note: flat(note, 60),
         meet,
         pace,
+        mode,
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
@@ -782,6 +1044,9 @@ export async function listInvites(
   cityId: string,
 ): Promise<{ ok: true; list: Invite[] } | InviteFail> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubListInvites(url, opt.token, cityId);
+  }
   if (!url || !clean(opt.uid)) return { ok: false, reason: '没配碰面服务器' };
   const q = new URLSearchParams({ city: cityId, uid: clean(opt.uid) });
   try {
@@ -820,6 +1085,9 @@ export async function fetchStatus(
   cityId: string,
 ): Promise<{ ok: true; pool: number; invites: Invite[]; mineTaken: number } | InviteFail> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFetchStatus(url, opt.token, cityId);
+  }
   if (!url || !clean(opt.uid)) return { ok: false, reason: '没配碰面服务器' };
   const q = new URLSearchParams({ city: cityId, uid: clean(opt.uid) });
   try {
@@ -866,6 +1134,9 @@ export async function myTakenInvites(
   opt: MeetOptions,
 ): Promise<{ ok: true; list: Invite[] } | InviteFail> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubMyTakenInvites(url, opt.token);
+  }
   if (!url || !clean(opt.uid)) return { ok: false, reason: '没配碰面服务器' };
   const q = new URLSearchParams({ uid: clean(opt.uid), mine: '1' });
   try {
@@ -878,6 +1149,18 @@ export async function myTakenInvites(
   } catch (e) {
     return { ok: false, reason: netFail(e) };
   }
+}
+
+export async function ackTakenInvites(
+  opt: MeetOptions,
+  inviteIds: readonly string[],
+  pairs?: readonly { inviteId: string; memberPetId: string }[],
+): Promise<boolean> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubAckTakenInvites(url, opt.token, inviteIds, pairs);
+  }
+  return true;
 }
 
 export async function acceptInvite(
@@ -893,8 +1176,15 @@ export async function acceptInvite(
   readonly meetCity: string;
   /** 对方的流速。0 = 没报。 */
   readonly pace: number;
+  /** 对方打算怎么去。空 = 没挑 / 老数据。**不是约定**，票各买各的。 */
+  readonly mode: string;
+  /** 这条邀约是什么时候发的（ISO）。空 = 老服务端没回。 */
+  readonly postedAt: string;
 } | InviteFail> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubAcceptInvite(url, opt.token, id);
+  }
   if (!url || !okUidLike(clean(opt.uid))) return { ok: false, reason: '没配碰面服务器' };
   /*
    * 编号从她传进来的那串里**抠出来**，不要求原样。
@@ -930,6 +1220,8 @@ export async function acceptInvite(
       note: flat(b.note, 60),
       meetCity: meetOf(b.meet, to),
       pace: paceOf(b.pace),
+      mode: flat(b.mode, 40),
+      postedAt: typeof b.at === 'string' ? b.at.slice(0, 40) : '',
     };
   } catch (e) {
     return { ok: false, reason: netFail(e) };
@@ -977,7 +1269,7 @@ export function neighborLine(list: readonly Neighbor[]): string | null {
 }
 
 /**
- * 把同城的邀约揉成一句话。
+ * 把拉回来的邀约揉成一句话（全服的，不是同城的）。
  *
  * **纯函数。** 只报事实（谁、想去哪、几天），不写成命令（「快去接」）。
  * 接不接是她的事，这句话只负责让她知道有这么回事 —— 不然她永远不会想起去问。
@@ -1085,6 +1377,9 @@ export async function putCard(
   contact: string,
 ): Promise<boolean> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubPutCard(url, opt.token, inviteId, note, contact);
+  }
   const id = clean(inviteId).toLowerCase();
   if (!url || !okUidLike(clean(opt.uid)) || !/^[a-f0-9]{16}$/.test(id)) return false;
   if (!clean(note) && !clean(contact)) return false;
@@ -1138,6 +1433,9 @@ const cardOf = (raw: unknown): PartyCard | null => {
 
 export async function fetchCards(opt: MeetOptions, inviteId: string): Promise<CardBoard> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFetchCards(url, opt.token, inviteId);
+  }
   const id = clean(inviteId).toLowerCase();
   if (!url || !okUidLike(clean(opt.uid)) || !/^[a-f0-9]{16}$/.test(id)) return EMPTY_BOARD;
   try {
@@ -1213,6 +1511,9 @@ export interface PutProfileResult {
  */
 export async function putProfile(opt: MeetOptions, text: string): Promise<PutProfileResult> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubPutProfile(url, opt.token, text);
+  }
   if (!url || !okUidLike(clean(opt.uid))) {
     return { ok: false, reason: '碰面地址或 uid 没填全（名片存在服务器上）' };
   }
@@ -1252,6 +1553,9 @@ export async function putProfile(opt: MeetOptions, text: string): Promise<PutPro
  */
 export async function fetchProfiles(opt: MeetOptions): Promise<ProfileBoard> {
   const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFetchProfiles(url, opt.token);
+  }
   if (!url || !okUidLike(clean(opt.uid))) return EMPTY_PROFILE_BOARD;
   try {
     const q = new URLSearchParams({ uid: clean(opt.uid) });

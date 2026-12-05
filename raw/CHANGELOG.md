@@ -1,5 +1,546 @@
 # 更新日志
 
+## 2.15.8 — 2026-12-05（换酒店防暴涨/防透支/退差价四重修补与跨日条子隔离）
+
+- **换酒店价格上限与权重抽取防失控（`src/plan/lodging.ts`、`src/world-plan.ts`）**：
+  - 修复 `rerollLodging('nicer')` 忽略 `weight` 等概率抽高价行政套房（¥1350）以及 `withHotel()` 对国内酒店按 `base.price` 二次放大（最高突破 ¥2300）的隐患；现按真实权重抽取，仅对国内将酒店倍率上限收紧为 1.5x（海外维持 2.5x 上限）并叠加国内实价 `max(hotel.cost * 2.2, base.price)` 护栏。
+  - `changeLodging` 换更贵房型前先核验「模拟鱼生」可用余额（`purseLeft()`），超额时尝试在预算内挑选最舒适的升级档位（`pickAffordableNicerLodging`），仍不足时直接礼貌回绝并保留原住处，不再透支清零与触发应急借款。
+- **先贵后便宜双向平账、跨日隔离与重启保留 `ref`（`src/state.ts`、`src/world-purse.ts`、`src/world-plan.ts`、`test/lodging-refund.test.mjs`）**：
+  - 加价换房写入明确备注 `换酒店差价（...）`、携带 `dateKey` 并将 `lastLodgingSpend` 持久化进 `TripState`（跨 Core 重启不丢 `ref`）；同日未结算前换便宜房优先撤回/冲减未结扣款条子；若已结算或跨日换便宜房，发出带 `dateKey` 与 `ref` 的 `kind: 'refund'` 退差价条子交给 `life` 原路退回，严防昨日未结算条子被次日降级误吃。
+
+## 2.15.7 — 2026-12-04（第一轮零损 Token 瘦身 & 对接「鱼鱼出行」房车租赁文件桥 v2、单源记账联动与独立日记渲染）
+
+- **第一轮零损 Token 瘦身（默认常驻基线 `9,093 → 3,482 tok`，降幅 `61.71%`）**：
+  - 新增静态配置项 `allowModelEditPrompts`（默认 `false`）：默认不向模型注册全部 11 个低频提示词/方案管理类工具（`journey_prompt_*`），前端「提示词模块」与提示词配置面板读写完全不受影响；开启该开关并重载后恢复注册（`src/config.ts`、`src/world.ts`）。
+  - 将 `journey_monthly`、`journey_yearly` 与 `journey_stats` 三个低频统计工具合并为统一入口 `journey_stats({ scope?: "summary" | "monthly" | "yearly", period?: string })`（默认注册工具数 `36 → 23`）。
+  - 全面压实 23 个核心工具的 Schema 描述（`src/describe.ts`、`describe.json`），精简 `ENV_PROMPT.md`（移除重复的工具速查段与冗余拍照规则）并精简 `src/pet-vocab.ts` 与 `envPromptVars()` 重复字段。
+  - 新增 `test/token-budget.test.mjs`，守护默认工具数、Token 上限及 `allowModelEditPrompts` 开关正反态与面板解耦。
+- **新增「鱼鱼出行」房车租赁跨扩展文件桥（`src/rv-bridge.ts`、`docs/RV_RENTAL_BRIDGE.md`）**：
+  - 支持 `<dataDir>/rv-rental/{ready.json,requests/,responses/}` 原子文件桥与 `quote → book → return` 全状态机；
+  - 前置探测 `rv-rental/ready.json` 真实时钟心跳，未装鱼鱼出行或未就绪时零延迟回退内置租车；
+  - 严格分离真实时钟（超时与 `requestExpiresAt` 防双扣竞态）与世界时钟（`pickupAt / returnAt / returnedAt`），适配 4x/24x/240x 倍速；
+  - `book` 采用单一幂等 ID + `requestExpiresAt`（7.5s）+ 宽限期（0.5s）封死 7.9s 双扣竞态，超时记日志并平滑回退内置租车。
+- **接入配置项、当地租房车档位与跨城发车/还车全链路（`src/config.ts`、`src/state.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world.ts`、`src/describe.ts`、`describe.json`）**：
+  - 新增热配置 `worlds.journey.rvRentalSource`（`fish-ride` / `builtin`，默认 `fish-ride`）；
+  - `journey_rent_car` 新增 `camper`（房车）档位；跨城房车自驾与当地租房车成交后跳过内置租车费及跨城 `1.5x` 房车溢价，由鱼鱼出行单源入账；
+  - 租期到期、换乘非自驾离开/抵达或回家收尾时自动发送带 `rentalId` 与 `returnCityId` 的 `return` 请求并清空 `st.car`。
+- **升级车费桥白名单、模拟鱼生同步扣款与日记渲染（`src/bridge.ts`、`src/world-purse.ts`）**：
+  - `validateRide()` 放行 `kind: "rental"`；
+  - `rideParagraph()` 将租赁账单单独渲染为 `**特殊事件**：...`，不再混入「今天叫了 N 次车」且重写幂等只出现一次；
+  - `settleRides()` 结算新增入账时，若开启「花鱼自己的钱（`payFromLife`）」同步向 `life-spend/` 递条子扣款。
+
+## 2.15.6 — 2026-12-04（城内通勤分钟级耗时与实时进度条、旅行日记热开关与 Gemini 原生出图协议）
+
+- **修复城内通勤「瞬移」并补齐实时通勤进度条（`src/plan/dayplan.ts`、`src/ui.ts`、`src/bridge.ts`、`src/world.ts`、`dist/webui.js`）**：
+  - 城内步行、骑行、公交、地铁、打车统一按真实分钟耗时建档，不再出现前一秒上车下一秒到达的瞬移；
+  - `onWay` 补齐 `from / to / mode / departAt / arriveAt / totalMin / leftMin / progress`，面板顶部实时渲染通勤进度条并向 `journey-public.json` 透出（仅在通勤起止或路段变更时落盘，避免每分钟无意义刷盘，由 `life` 端按流逝时间动态推演剩余分钟）。
+- **新增旅行日记热开关（`src/config.ts`、`src/world.ts`、`src/world-webui.ts`、`dist/webui.js`）**：
+  - 新增 `worlds.journey.diaryEnabled`（默认开启，热生效）及面板快速切换按钮，关闭后不再提醒或写入旅行日记，避免多插件日记重叠，既有日记照常可读。
+- **接入 Gemini 原生出图协议（`src/image-backend.ts`、`src/photo.ts`、`src/world-photo.ts`、`src/world-webui.ts`、`dist/webui.js`）**：
+  - 新增 `gemini` 协议与云端预设（默认 `https://generativelanguage.googleapis.com` / `gemini-2.5-flash-image`，支持港台/海外兼容中转站与直填 `:generateContent`），走 `v1beta/models/{model}:generateContent` + `x-goog-api-key`、`inlineData` 参考图、`aspectRatio` 映射、400 降级，放行参考图且默认不裁底边水印；
+  - `saveImageSettings` 协议白名单同步放行 `gemini`。
+
+## 2.15.5 — 2026-12-03（修复酒店夜间活动与跨节拍联动 `life` 清爽/五维反哺缺失 + 及时清理已结条子）
+
+- **酒店夜间具体活动直通真实五维与心情（`src/plan/leisure.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`）**：
+  - 抽取单一真相源 `hotelNightLifeEffect()` 与文案兜底 `inferHotelActionFromText()`，`stayIn()` 写入 `hotelAction`/`hotelLabel`，自动排表与手动 `journey_hotel_night` 均按真实活动发条子：如经济型冲热水澡补 `clean +50` 与好评心情、高档泡澡 `clean +55, energy +6`、健身房按 `clean -8, energy -8, fun +10, fitnessDelta +2` 结算；纯回酒店落脚歇息保留轻度 `clean +10~18`。
+- **修复跨节拍与进睡点吞掉反哺 + 及时清理已结条子（`src/world-plan.ts`、`src/world.ts`）**：
+  - `advanceBeats()` 改为逐条结算 `newlyDue` 新近跨过的节拍并置于 `sleep`/`arrive` 提前返回之前，防止从晚饭/洗澡直接跨到睡觉点时丢掉整套状态反哺；
+  - `stayTick()` 在推进节拍后顺手调用 `cleanupSpendTickets()`，及时删掉 `life` 已结回执的 `life-spend/*.json`。
+
+## 2.15.4 — 2026-12-03（三峡长程内河峡谷游轮航程 4 天 3 晚校准 & `sight-cf` 补全鱼市街全 7 赛道分类）
+
+- **三峡/长程内河峡谷游轮航程时长校准（`src/geo/modes.ts`、`src/plan/journey.ts`、`test/seat.test.mjs`）**：
+  - `hoursFor(mode, km, grade?)` 对长程内河峡谷游轮（`mode.id === 'ship' && grade?.id === 'river-cruise' && km >= 300`）按慢游停靠与过闸折算为 `Math.max(66, 4 + km / 6.5)`（如重庆↔宜昌 `472.3 km` 算出约 `76.7h` ≈ **4 天 3 晚**），不再套用 28 km/h 直航客轮速度算出不到 1 天；`inside-cabin` 与短程河轮保持原速。
+- **扩展 `sight-cf` 鱼市街分类白名单（`cloud/sight-cf/src/worker.js`）**：
+  - `STALL_CATEGORIES` 补齐 `music_media` 与 `art_print`，与 `coopani-world-life` 7 大摆摊赛道全对齐。
+
+## 2.15.3 — 2026-12-03（修复内河游轮取名、服饰拆词与 `matchOutfitEntries` 单字误配、工具 schema 与 e2e 契约）
+
+- **修复内河游轮在途照片标题误报「海上」（`src/world-photo.ts`）**：
+  - `maybePhoto()` 识别 `内河|河轮|游船|江船|画舫`，在重庆等内河航段生成「`{城市}`一带的江上」而非「海上」，远洋邮轮保持「一带的海上」。
+- **修复服饰拆词撕裂复合词与 `matchOutfitEntries` 单字误匹配（`src/world-photo.ts`）**：
+  - `splitOutfitTokens()` 保护 `和服`/`加绒`/`加厚`/`百搭`/`配饰` 等固定服饰复合词并限定汉字连接词上下文；`matchOutfitEntries()` 补齐 `tl.length >= 2` 守卫，彻底消除「和服」拆出 `"服"` 误配「运动服套装」及「加绒卫衣」被腰斩的问题。
+- **对齐 `journey_set_slot` schema、`commute` 补丁清理、去品牌硬编码与 `photo-e2e.mjs`（`src/describe.ts`、`describe.json`、`src/world-plan.ts`、`test/photo-e2e.mjs`）**：
+  - `journey_set_slot.spot` 示例改为本城景点表真实地标（`"牛车水"` / `"小印度"`），并注明表外餐馆/集市留空改传 `journey_photo(title=...)`；去掉 `极氪` 硬编码改用通用交通词；`applyPlanPatches` 对通勤格同步覆写空 `spot`；
+  - `test/photo-e2e.mjs` 契约断言对齐 `title` 第 6 个可选参数。
+
+## 2.15.2 — 2026-12-02（日程自改同步通勤与地点校验、coo 自定照片命名与房型扩展、共享穿搭保留未入库单品）
+
+- **放开通勤方式改写并校验 `spot` 地点合法性**（`src/describe.ts`、`describe.json`、`src/world.ts`、`src/world-plan.ts`）：
+  - `journey_set_slot` 新增可选 `spot` 参数（经 `matchSpot(here.slots, ...)` 校验，仅命中本城真景点才挂为固定景点，未命中则按城里某处记并回执提醒），并支持直接修改通勤格（`commute`）及带交通语义的时间节点（如改写为包车出行）并持久化 `planPatches` / `fromSpot`。
+- **写真命名交由 coo 决定 + 统一住宿房型与海上/路上标题**（`src/describe.ts`、`src/world.ts`、`src/geo/spot-profile.ts`、`src/photo.ts`、`src/world-photo.ts`）：
+  - `journey_photo` 新增可选 `title` 参数由 `maybePhoto` 优先采用；
+  - `whereNowAt` 对外出吃食、通勤与改定节点不再残留早晨「酒店房间」；
+  - 扩展 `spotProfile` 的 `lodging` 房型规则（覆盖 `大床房`/`双床房`/`阳台房`/`海景房` 等常见房型）并统一供 `photoTitle()` 调用，消除白天「酒店房间的午饭」「大床房的街」及出海航行期间「陆城街景」错题。
+- **共享素材库支持服饰分部位自由搭配且保留未入库单品**（`src/world-photo.ts`）：
+  - 同步消费 `coopani-world-life` v2.1.5 的服饰 `slot` 字段，按部位拼搭多件单品外观并提升单次参考图收集上限；对 `pack.outfitHint` 中未入库的服饰片段（如鞋袜/耳饰）保留输出，不再部分命中后静默丢件。
+- **休息期文案补齐精确钟点 + 新增湖北城市「当阳」（全量 195 城）**（`src/world.ts`、`src/geo/cities.ts`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`）：
+  - `restDayLabel()` 由只显示 `MM-DD` 升级为 `MM-DD HH:mm`（如 `12-02 10:47`），同步覆盖面板 `restUntil`、`journey_go_to` 与邀约拒绝提示及 `nowSummary` 休息文案；
+  - 在「襄阳 → 宜昌」沿线补入湖北当阳（`dangyang`，`air: false, rail: true, port: false`），收录关陵、玉泉寺、长坂坡公园、百宝寨、沮河湿地公园等 7 处地标与郭场鸡/河溶早酒/关陵庙会/视觉锚点，并重跑城市表生成器同步站点映射。
+
+## 2.15.1 — 2026-12-02（修复零点/夜间酒店拍照地点判定漏档、支持 GPT 图像模型参考图上传）
+
+- **修复夜间及跨零点在酒店时的拍照地点判定（`src/geo/spot-profile.ts`、`src/world-photo.ts`、`src/photo.ts`）**：
+  - `spotProfile` 新增 `'lodging'` 室内客房类型（仅匹配结尾/名称含 `房间/客房/套房`，`indoor: true`、`urban`）。
+  - `world-photo.ts` 新增 `lodgingRoomLabel()` 与 `whereNowAt(hour)`：`plan.beats` 识别 `hotel / sleep / wake` 及夜间回住处语义，计划为空在 `hour >= 21 || hour < 7` 且 `phase === 'staying'` 时兜底返回住处房间；跨过零点当日首个节点尚在将来（`!last && phase === 'staying'`）时也直接返回住处房间（不再退化成光秃城市名）。
+  - `photoTitle()` 对以 `房间/客房/套房` 结尾的地点直出 `{城市}{房间名}`（如 `成都门徒酒店房间`），不再拼出 `清晨的门徒酒店房间`。
+- **支持 OpenAI / GPT 图像模型（`gpt-image-*` / `chatgpt-image-*`）带参考图生图（`src/world-photo.ts`、`src/photo.ts`）**：
+  - `refsAllowedBackend` / `noWatermarkBackend` 新增 `openaiImageBackend` 放行 `gpt-image-*` / `chatgpt-image-*`（或 `openai` 预设非 `dall-e` 模型）；GPT 图像模型原生无水印，`auto` 下不再白裁底部 8%。
+  - `shootPhoto()` 对 OpenAI / GPT 参考图分支改为 `POST /images/edits` 发送 `FormData`（单图 `image` / 多图 `image[]`，不传不兼容的 `response_format` 与 `watermark`）；中转站不支持 `edits` 返回 400/404 时优雅退回 `/images/generations` 并标记 `refsDropped`。
+
+## 2.15.0 — 2026-12-01（整合 frost77r 模块化生图提示词 1.3.4 + 季节口径统一 + 跨扩展桥接语义）
+
+- **整合模块化生图提示词编辑器 1.3.4（原作者：`frost77r`）**（`src/prompt-modules.ts`、`src/prompt-module-runtime.ts`、`src/world-webui.ts`、`dist/webui.js`、`describe.json`、`package.json`）：
+  - `describe.json` 新增 `journey_prompt_modules_read` 与 `journey_prompt_modules_stage` 2 个工具，并同步升级 `dist/webui.js`「提示词」页签，补齐模块化生图引导文案与资产版本 `2.15.0`（绕开浏览器 1 年 immutable 缓存）。
+- **统一生图季节口径**（`src/world-photo.ts`）：
+  - 移除内联 `(month + 5) % 12 + 1` 四季换算，统一复用 `seasonTagOf(month, city.lat)`（对齐 `world-purse.ts` 广播口径与南半球反转 / 晚秋归纳）。
+- **完善跨扩展桥接语义**（`src/bridge.ts`、`src/world-purse.ts`、`src/geo/cities.ts`）：
+  - 在 `journey-public.json` 稳定透出 `destinationCity`、`transportMode`、`cityArchetype`、`climateBand`、`seasonTag`、`weatherCode`、`upcomingTripDays` 等上下文语义供「模拟鱼生」直接消费。
+
+## 2.14.0 — 2026-11-28（经济再平衡 + 城镇出行折扣联动 + 总服一键填入）
+
+- **出行、餐饮、住宿与景区体验经济再平衡**（`src/constants.ts`、`src/world-purse.ts`、`src/plan/lodging.ts`、`src/plan/leisure.ts`）：
+  - 下调长途与市内交通公里费率约 20%（含 `TRAIN_FAST=0.34`、`TRAIN_SLOW=0.17` 与飞机/轮船分段系数），`MEALS_PER_DAY` 由 `95` 调为 `65`。
+  - 国内外各档住宿价格下调约 20–25%，`abroadFactor` 整体乘 `0.75`，普通与宽裕档景观房抽中权重下调至 25%；下调景区高空热气球、滑竿、敞篷双层缆车与登山齿轨小火车票价。
+- **城镇出行倍率 Buff 联动与缓存**（`src/world.ts`、`src/world-purse.ts`）：
+  - `fareOf()` 读取并应用 `life-public.json.townBuffs.travelFareMult`（钳制 `[0.6, 1.5]`，24 小时心跳校验），并通过 `mtimeNs + size` 内存缓存消除选城/选载具循环中的高频同步读盘。
+- **总服地址完整展示与「一键填入总服」**（`src/world-webui.ts`、`dist/webui.js`、`package.json`）：
+  - 首页 `meetBox` 在未配置总服时展示完整 `https://hub.cooppetsjourney.top`，保留「复制地址」并新增「一键填入总服」按钮（调 `ctx.setConfig('journey.life', { 'worlds.journey.hubUrl': ... })` 热生效）。
+
+## 2.13.1 — 2026-11-28（Hub v1 注册幂等自愈与超时加固）
+
+- **Hub v1 首次注册超时丢包幂等自愈**（`src/hub-client.ts`、`test/hub-v1.test.mjs`）：
+  - 将 `POST /v1/core/pets/register` 请求超时由 `5000ms` 放宽至 `15000ms`，降低跨境链路首次认领时超时断链的风险。
+  - 新增 `<dataDir>/coopanion-hub-claim.json`（24 小时 TTL、原子写）持久化当次 `claimSecret`，随注册请求体 `claimSecret` 与请求头 `Idempotency-Key` 一并上送，配合 Hub 总服在响应超时/丢包形成未使用孤儿账号（`last_used_at IS NULL`）时完成原位认领自愈；仅在 `coopanion-hub-auth.json` 原子写盘成功或并发自愈成功后清理待认领文件。
+  - `test/hub-v1.test.mjs` 新增「注册响应超时丢包 → 重试凭同 `claimSecret` 原位找回凭证」回归用例。
+
+## 2.13.0 — 2026-11-28（游轮与景区特色体验扩容 + 凌晨到站当晚入住 + 双开驾照与生病静养真时钟联动 + 审计全量修复）
+
+- **景区特色体验与城市夜游扩容**（`src/plan/leisure.ts`、`src/photo.ts`、`test/leisure.test.mjs`、`test/night-ride.test.mjs`）：
+  - 新增高空热气球、敞篷双层缆车、登山齿轨小火车及城市夜游船 / 摇橹乌篷船 / 复古有轨叮叮车体验（含热气球吊篮俯拍拍照提示），移除 10 个无效城市 ID 并在 194 城全表校验下收紧 `BALLOON_EXCLUDE_SPOT`（补全墓/陵/召/王府/大围/滑雪场/岩画与非升空街巷，消除溶洞/城市地标/阳朔西街误触发）。
+  - 在途行程与 `nowSummary` 优化游轮/特色体验感知与触发可见性。
+- **凌晨下车当晚直接入住酒店并统一离线到站口径**（`src/world.ts`、`src/plan/dayplan.ts`、`test/night-ride.test.mjs`、`test/meet-city.test.mjs`）：
+  - 修复凌晨到达站点拖到次日白天才出站的问题：到站后按实际到站时刻 `arrivedAt` 当晚即安排入住酒店休息；同步将 `pledge.arrivedAt` 与 `pledge.meetArrivedAt` 统一对齐 `arrivedAt.toISOString()`（与 `stayStartedAt` 一致），消除离线跨日赴约时差漂移。
+- **与「模拟鱼生」双开驾照门禁 & 生病静养真实时钟联动**（`src/world-purse.ts`、`src/world-plan.ts`、`src/world-social.ts`、`src/world-webui.ts`、`src/world.ts`、`src/config.ts`、`test/rent-car.test.mjs`、`test/seat.test.mjs`）：
+  - `hasLifeInstalled()` 新增 `life-public.json.updatedAt` 24 小时新鲜度校验，避免禁用/卸载 `life` 后残留文件永久锁死自驾配置；双开且未在 `life` 考取驾照时禁止租车/自驾与自驾返程，同时保留单开 `journey` 手动配置自由。
+  - 修复跨扩展读取 `sickUntil` 误拿倍速时钟 `worldNow()` 比较的 P0 漏洞：`tick` / `depart` / `askToDepart` / `journey_go_to` / 面板发车 / `takeInvite` 全部统一以 `this.realNow().getTime()` 校验生病静养期（`takeInvite` 前置到入口最顶端），并在 `seat.test.mjs` 新增 4x 倍速回归测试。
+
+## 2.12.0 — 2026-11-27（整合 frost77r 多模型提示词编辑器 + 旅费双开关持久化与在途可见性 + 生图密钥与昼夜光线修复）
+
+- **整合多模型生图提示词编辑器（`原作者：frost77r`）**（`src/prompt-editor.ts`、`src/config.ts`、`src/describe.ts`、`describe.json`、`src/world.ts`、`src/world-webui.ts`、`src/world-purse.ts`、`dist/webui.js`、`dist/webui.css`、`ENV_PROMPT.md`）：
+  - 新增 9 个提示词管理与画像工具（`describe.json` 工具总计 34 个）与 WebUI「提示词」管理页签（页面内明示 `原作者：frost77r`），支持方案画像匹配与一键应用、原/改差异对比、草稿哈希防漂移、原子备份快照（默认上限 `promptMaxSnapshots = 30`）与一键回滚。
+  - 新增热配置 `promptAutoSwitch`（默认开启），在「生图设置」保存并切换模型或服务商时自动备份当前提示词并切换到匹配方案。
+- **修复「旅行花她的钱」默认值持久化、出发校验、在途提示与双开关 UI 说明**（`src/config.ts`、`src/definition.ts`、`src/world.ts`、`src/world-purse.ts`、`src/world-webui.ts`、`src/ui.ts`、`dist/webui.js`）：
+  - `payFromLife` 默认值设为 `false`（由你请客），同时引入 `<dataDir>/journey-prefs.json` 与 `hasExplicitConfigKey('payFromLife')` 同步机制，用户改过的开关选择会永久跟随存档保留，后续版本升级不会拉回默认。
+  - 补全 `homeDepartAffordable()` 在家自费出发预算校验，避免余额不够往返路费+三天基本住吃时直接动身；修复 `nowSummary()` 的 `traveling`（在途）分支漏调 `purseTravelLine()` 导致车上分不清自费还是请客的问题，并在双开关全开时显式标明「这一趟花你自己的钱（从「模拟鱼生」钱包扣）」。
+  - 设置说明、状态徽章与主面板页脚均明确提示需同时打开「记花销」和「旅行花她的钱」才会按她在「模拟鱼生」的经济情况决定出行与扣费；只开「旅行花她的钱」未开「记花销」时页面直接挂警示提示。
+- **修复生图密钥覆盖与白昼光线误偏黄昏问题**（`src/world-webui.ts`、`src/photo.ts`、`src/photo-facts.ts`、`test/secrets-migrate.test.mjs`、`test/photo-light.test.mjs`、`test/photo-director.test.mjs`）：
+  - 修复 WebUI 保存生图设置时原有密钥无法被新填写的密钥正确改写的问题；补全室内/餐饮白昼光线描述与 `compileDirectorPrompt()` 大白天明亮日光防误偏黄昏护栏。
+
+## 2.11.0 — 2026-11-27（接入 Coopanion Hub v1.2 二期总服 + 共享身份与同行解锁私信 + 面板状态提示）
+
+- **Coopanion Hub v1.2 双轨联机接入**（`src/hub-client.ts`、`src/config.ts`、`src/meet.ts`、`src/world-social.ts`、`src/world-plan.ts`、`src/world.ts`）：
+  - 新增热配置 `worlds.journey.hubUrl`（推荐 `https://hub.cooppetsjourney.top`）；留空时 100% 退回老服 `meetUrl` 或纯单机运行。
+  - 新增 `src/hub-client.ts`，与 `coopani-world-life` 共用 `<dataDir>/coopanion-hub-auth.json` 原子凭据，首次只读探测 `meet-uid.txt` / `life-town-uid.txt` 认领历史 UID（遇 `409 LEGACY_UID_CLAIMED` 诚实报错防裂号，不静默新建账号）。
+  - 所有既有接口（上报位置、同城查重、足迹、路标、全服邀约、接约、留言卡、名片）在 `mode === 'hub'` 下透明对接 `/v1/journey/*`：修复服务端 `limit` 截断写死与 `slot=all` 全时段同伴查询，`claimTakenInvite` 改用显式 `POST /v1/journey/invites/ack` 确认不再靠 `GET` 吞认领，并周期上报 `PUT /v1/core/pets/me/ext/journey` 公开旅途切片；配合总服解锁「旅途同行过」之后的 `life_mail` 鱼间私信准入。
+- **面板与文档同步**（`src/ui.ts`、`src/world-webui.ts`、`dist/webui.js`、`package.json`、`README.md`、`test/hub-v1.test.mjs`）：
+  - `uiSnapshot().social` 透出 `hubMode`、`hubPetId` 与 `authError`，首页「此刻」面板清晰区分 Hub 总服共享身份、老服碰面地址与认领异常；无服务器引导更新至 `https://hub.cooppetsjourney.top`。
+  - 新增本地 mock 集成测试 `test/hub-v1.test.mjs`。
+
+## 2.10.5 — 2026-11-25（新增城市「宝鸡」，兼容长格式景点短名反查）
+
+- **新增城市「宝鸡」（`baoji`，陕西，全城 193 → 194 座）**：按读者点名加入，暂无常规民航航班（`air: false, port: false`），往来走宝鸡南站高铁或从西安换乘。同步补齐全部 11 处城表项（`src/geo/cities.ts`）：
+  - `SPOTS` 9 处真景点：宝鸡青铜器博物院、石鼓阁（中华石鼓园）、金台观（金台区北坡）、西府老街（金台区胜利塬）、陈仓老街（渭滨区）、渭河公园、法门寺（扶风县）、太白山国家森林公园（眉县）、关山草原（陇县）；
+  - `SPOT_LOOK` 3 处画面锚点（青铜器博物院、石鼓阁、法门寺）与 42 字 `VISTA` 远景；
+  - `FOODS` 10 道荤素与形态均衡的地方真菜（岐山臊子面、宝鸡擀面皮、凤翔腊驴肉、岐山臊子排骨、豆花泡馍、千阳羊杂汤、西府蒸碗、岐山醋粉、宝鸡茶酥、宝鸡搅团），配合 `PRICE_IDX`（`0.8`）、`FEATURES`（西府海棠 / 宝鸡青铜器博物院 / 岐山臊子面）、`LORE`、`NIGHTS`、`FESTIVALS`（西府社火 1–3 月）及 `SHOWS`（宝鸡大剧院）。
+- **修复 `cityOfSpot()` 认不出带冒号描述与括号注的景点短名**（`src/geo/cities.ts`）：`cityOfSpot()` 原先拿整条含 `：` 描述和 `（县区）` 括号后缀的原始字符串去匹配，导致 `cityOfSpot('法门寺')`、`cityOfSpot('宝鸡青铜器博物院')` 落空。改为先剥冒号后描述及尾括号注后再做精确或包含匹配（继续严禁反向包含）。
+- **管鱼页城市表与文案同步**：运行 `tools/regen-city-table.mjs` 与 `cloud/sight-cf/build-pets.mjs`，同步更新 `site/pets.html` 与 `cloud/sight-cf/src/pets-page.js`（194 城全覆盖，`baoji → 宝鸡`），并把 `package.json` 介绍更新为 `194 座真城市` / `194 real cities`。
+
+## 2.10.4 — 2026-11-25（市内交通补上「渡船」：26 个只能坐船去的景点）
+
+> 接着上一版那个来信问的：「还有哪些景点是这种需要坐船去但是没有船过不去的情况」。
+
+- **病根在市内交通只认距离**。`inCityMode()` 按公里挑走路 / 共享单车 / 电瓶车 / 地铁 / 公交 / 打车，
+  而 `act()` 里的距离是**种子生成的假数**（1.2–12 公里）—— 于是「去涠洲岛」会写成「坐地铁去涠洲岛」，
+  去鼓浪屿也可能「骑共享单车去」。岛和陆之间没有桥的时候，这句话一眼就是假的。
+- **新增 `ferryTo()` 与 `FERRY_SPOTS`（`src/geo/cities.ts`）**：26 处只能坐船的地方，一条条列，不按名字猜。
+  - 国内：涠洲岛、鼓浪屿、东极岛、桃花岛、嵊泗列岛、长岛、刘公岛、海驴岛、外伶仃岛、东澳岛、硇洲岛、特呈岛、蜈支洲岛、西岛、南丫岛、旗津岛、龟龄岛、观音湖（孝感）。
+  - 国外：恶魔岛、女人岛、火山岛、怀赫科岛、湖心岛、企鹅岛、伊夫堡、巴尔特拉斯岛。
+  - **不按名字猜的理由**：橘子洲有桥、太阳岛有桥有缆车、江心屿有桥、养马岛有跨海大桥、东海岛有海堤、淇澳岛有桥、棕榈岛有地铁 —— 名字带「岛」就判船会大面积误伤。
+- **票价与航程分三档**（往返）：`short` 35 元 / 15 分钟（城市近岛）、`mid` 80 元 / 55 分钟（要出海的）、`long` 140 元 / 100 分钟（东极岛、嵊泗、外伶仃这类远岛）。船票**不按「今天舍不舍得花钱」打折** —— 没有别的走法。
+- **排在包车和自驾前面**：有车也开不上岛，问「开什么车去」本身就不对。修之前开着房车去北海，会看到她「开车上涠洲岛」。
+- 行程里现在写的是：`坐渡船去涠洲岛（往返 80 元，单程约 55 分钟）`；同一天去陆地景点（银滩）照旧「打车去银滩」，互不影响。
+
+## 2.10.3 — 2026-11-25（修：说「去涠洲岛」被当成「没有这个地方」）
+
+> 来自读者来信：「鲸鲸想去涠洲岛，但是被买船票拦住了」。
+
+- **病因不是票务，是「那个地方根本不在城市表」**。涠洲岛是 `beihai` 的一个景点（`SPOTS` 里的第 2 条），不是一座城。`journey_go_to('涠洲岛')` 走 `cityByName` 直接判「内置城市表里没有」—— 而她那边正说着「去买张船票」，用户看到的就是「想上岛，被船票拦住」。查票务逻辑是白查：那条路根本没走到买票。
+- **新增 `cityOfSpot()`**（`src/geo/cities.ts`）：景点名 → 它所属的城。匹配只认「完全相同」或「输入里包含景点名」（`北海涠洲岛`）；**不做反向匹配** —— 反过来「老街」「古城」会命中一大片，等于「哪座城都能去」，那不是答案。命中多个取最长的那个。
+- **`journey_go_to` 改去那座城并说清**：`「涠洲岛」在北海。先到北海，到了再安排去那儿。` 后面照常接出发回执。人已经在那座城时不挪窝，回一句「就在北海城里，想去看在城里安排一天」。
+- **邀约与面板同一个口径**：`journey_invite` 说景点名改约所属城并在回执第一行说明；面板「邀约」页填「涠洲岛」直接按北海算路，并在计划区标一句「「涠洲岛」是北海的一个地方」—— 两边不一致比两边都不认更糟。
+- **真不存在的名字照旧拒**，并且测试专门盯着这条：不要为了「有个答案」乱指一座城。
+
+## 2.10.2 — 2026-11-25（邀约列表补上「多久之前发的」）
+
+- **每条邀约多一句发布时间**。邀约只挂 24 小时，「刚发的」可以从容收拾、「23 小时前的」得现在就动身 ——
+  这两件事对要不要接的分量完全相反，而之前列表里看不出区别（服务端 `SELECT` 里有 `at`，返回体却把它扔了）。
+- **服务端四处都带上 `at`**：`/invite?city=`、`/sight/status`、`/invite?mine=1`（发起者认领时看得出隔了多久）、
+  `/accept`（接的人知道这条还剩多少时间）。原样返回 ISO，相对时间由客户端算 —— 服务端不做时区猜测。
+- **相对时间来路固定**：`agoText()` 纯函数（`src/meet.ts`），四档（刚刚 / N 分钟前 / N 小时前 / N 天前）。
+  **用 `realNow()` 算，不用 `worldNow()`** —— 后者乘过时间流速，24 倍速下「2 小时前」会被算成「2 天前」。
+  时钟差为负时说「刚刚」，不写「-2 分钟前」；差得离谱也如实说，不为了好看掰回 24 小时内。
+- **面板与工具正文都显示**：公告栏卡片里是「从 哈尔滨 出发 · 2 小时前 · 怎么去 火车 …」，
+  她读的列表是「…，2 小时前发的」。老服务端不回这一格就不显示，不编时间。
+- **服务端已部署**：`coop-sight` Worker（Version ID `234cb357-b70a-43be-a5ac-d471a45cb117`），无表结构变更。
+
+## 2.10.1 — 2026-11-25（邀约改成全服可见：不再给同城插队，窗口从三条放到六条）
+
+- **「只能看见同城的邀约」是排序造成的，不是过滤。** 服务端从来没有按城市筛过，但
+  `ORDER BY near DESC, at DESC LIMIT 3` —— 同城优先配上只出三条，同城一满外地的就**永远轮不进窗口**。
+  现在两处 SQL（`/invite?city=` 与 `/sight/status`）都改成 `ORDER BY at DESC LIMIT 6`：全服按发布时间倒序，
+  最新的在前。`near` 仍然算，但只用来在界面上标一句「就在她这儿」，不再参与排序。
+- **列表里多了「从哪座城发的」。** 全服可见之后，不写这一格接的人不知道要先往哪儿去。
+  服务端多返回 `from`（城市 id，不是身份 —— 和「这座城有谁」同一个公开程度），面板与工具正文都跟着显示。
+- **接的人自己走过去。** 碰头点默认就是发邀约那头脚下的城（2026-11-12 起就是这样）：对方接了先往她那儿走，
+  见上了再一起出发。想让两边都往中间赶，把「在哪汇合」填成第三座城。
+- **一次能看六条**（原来三条）。三条是同城优先时代的窗口大小，全服可见之后太窄了 —— 碰不上「正好也要去那儿」的那条。
+- **文案口径一起改**：发邀约的回执、工具列表的抬头、面板页签的说明、市场里 `journey_invite` / `journey_invites`
+  的简介，「同城这一带」全部改成「全服」。
+- **服务端已部署**：`coop-sight` Worker（Version ID `46373c43-d83f-43ac-93b0-b82415ade74c`）。没有表结构变更，不需要迁移。
+
+## 2.10.0 — 2026-11-25（新增「邀约」页：自己发一条找伴的邀请；「怎么去」进协议）
+
+- **面板第 5 个页签「邀约」**（`dist/webui.js` / `dist/webui.css` / `src/world-webui.ts` / `src/world-social.ts`）：填「去哪 / 在哪汇合 / 待几天 / 一句话 / 怎么去」五格就能发。可用交通方式不是写死的下拉 —— 后端按「她脚下 → 汇合城 → 目的地」现算，牛津没有机场就不会出现「飞机」；走不通的那一段当场标红并说明，不会等你按了发布才被拒。发布失败原样回执，不假装发出去。
+- **邀约公告栏（只读）**：顶部一句「公共池 N 条鱼 · 她发出去被接过 N 次」，下面最多三条：谁、去哪、怎么去、在哪儿碰头、几天、一句话。**绝不调 `?mine=1`** —— 那条接口是「认领一次就没了」，面板每刷一次就等于替她答应一桩别人的约。接不接仍然只在聊天里说，这一页不替她做决定。
+- **「怎么去」成为协议真字段**（`cloud/sight-cf/schema.sql` + `migrate-2026-11-25-invite-mode.sql` + `src/meet.ts`）：`invites.mode` 独立一列，不再拼在正文前缀里（`火车·一起去看布达拉宫` 那种拼法会让对方读到的正文混进结构性数据）。服务端把它当用户可写内容过 `looksBad`、截 40 字符；老数据 / 老客户端读出来是空串。**票各买各的，它不是约定。**
+- **接约回执带上对方的方式**：她答应之后会看到「对方打算这么过去：火车 —— 各走各的票，她按自己的来」，不至于以为两人绑在一张票上。
+- **选了走不通的方式**（页面停在旧结果上时完全可能）：丢掉方式、不拒发整条 —— 方式是附注，不该让一条本来发得出去的邀约发不出去。
+- **服务端已部署**：D1 加列（`ALTER TABLE invites ADD COLUMN mode`）+ `coop-sight` Worker 更新（Version ID `b9957e74-c4a9-47ba-a1a8-995bee434527`）。顺序是先加列再部署 —— 反了的话 `/sight/invite` 与 `/sight/status` 会一路 500。
+
+## 2.9.1 — 2026-11-25（面板加 QQ 群；宿主门槛按内核改到 0.2.22）
+
+> 只是入口与门槛，**不含功能改动**：2.9.0 的行为一个字没变。
+
+- **「说两句」反馈栏多一行「QQ 群：284525159」**（`dist/webui.js`）：跟在邮箱下面，点一下就复制群号。报 bug 写信、问一句进群，两条路都能走。
+- **市场简介写上群号**；宿主门槛从 `0.2.17+` 改为 `0.2.22+` —— 0.2.22 是内核 `cortico v0.2.17` 最后一次变动的那一版，0.2.23 只改应用层，内核没动。
+- **测试**：`test/*.test.mjs` **1307/1307**、`clock-sync` / `home-e2e` / `home-reason` / `photo-e2e` / `ui-smoke` **118/118**；`ui-smoke` 补了一条「反馈栏必须带明文群号」的断言。
+
+## 2.9.0 — 2026-11-24（慢旅行二期 + 拍照内核掌镜架构 A+B + `sight-cf` 零迁移升级 + 六项审查修复）
+
+- **慢旅行二期（全景观光专列 / 房车自驾 / 内河游轮）与驾照联机门控**（`src/geo/modes.ts`、`src/plan/journey.ts`、`src/plan/lodging.ts`、`src/plan/leisure.ts`、`src/plan/dayplan.ts`、`src/helpers.ts`、`src/world-plan.ts`、`src/world-purse.ts`）：
+  - `MODES` 火车长途档新增 `全景观光专列`（3.6x），自驾 ≥ 300km 新增 `普通自驾` / `房车自驾`（1.5x），轮船短途与长途依据内河航线支持 `内河游轮` 区分与在途专属取景/途中文案；
+  - 房车自驾接入跨扩展驾照门控（优先读 `life-public.json.certs` 中的「驾照」，旧版广播缺 `certs` 时回退只读 `life-state.json.job.certs`），到站走 `camperLodging()` 营地露营过夜省房费，并与酒店设施隔离、独立出「营地看星空 / 车里煮面 / 营地散步」三项夜间活动；
+- **`sight-cf` 鱼市街服务端零表迁移升级**（`cloud/sight-cf/src/worker.js`）：
+  - 不改 D1 表结构：利用既有 `stalls.note` JSON 透明扩展 `c` 字段持久化与校验五赛道 `category`（`produce` / `food` / `craft` / `writing` / `photo`）并在 `/town/stalls` 与 `/town/buy` 透出；
+  - 基于既有 `rate` 表新增买卖双方每日同买 2 单防互刷限频（超限回 `429 pair limit`）；`/town/deals` 通过 `LEFT JOIN stalls` 返回 `unitPrice` 供客户端真金白银结算；
+
+- **白昼天色与昼夜气温同源校准**（`src/photo.ts`、`src/helpers.ts`、`src/photo-facts.ts`、`src/geo/season.ts`）：
+  - 修正日光充足时段光照词汇与 `sceneSun` / 天空基线，解决大白天被误画成黄昏、夜景与路灯的问题；
+  - `weatherLine()` 补全 `白天 X℃ / 夜里 Y℃`，使主会话能看见白天气温穿衣依据；
+  - `phaseWeather()` 统一改用天文 `daylitAt` / `sun.daylit` 判昼夜，消除冬季 17:30 日落后「白天天气 + 夜间温度」的错位。
+- **拍照内核化（方案 A + 方案 B）与护栏拆分**（`src/photo-facts.ts`、`src/world-photo.ts`、`src/world-plan.ts`、`src/world.ts`、`src/world-purse.ts`、`src/world-webui.ts`、`src/config.ts`、`src/describe.ts`、`describe.json`、`ENV_PROMPT.md`）：
+  - 新增 `src/photo-facts.ts` 硬事实层，计算太阳高度、昼夜边界、气温穿衣温区、室内外与参考图状态；`buildCognitionPromptBrief()` 向后台 `cognition` 传递防黄昏/不亮路灯、气温着装与同伴简报约束，`compileDirectorPrompt()` 在底层保留画风前缀、参考图五官锁定与去可读文字/去水印最小技术护栏（主会话自写 `prompt` 需按实况自行遵循光线与着装约定），不再把括号规则参数与管道符混进事件正文与 `nowSummary`；
+  - 修正 `imageDirector` 默认 `template` 模式也走 `cognition` 的跳过条件，房车营地露营过夜独立出「营地看星空 / 车里煮面 / 营地散步」夜间项，规整在途载具/舱位表达与前半程「出发地出发前往目的地途中」，同行同伴标签改用「他（叙事同行）」，驾照判据兼容回退读取 `life-state.json`，移除事件正文祈使句并消除 `photo.ts` 与 `photo-facts.ts` 循环引用；
+  - `journey_photo` 工具新增第 5 个可选参数 `prompt`，允许主会话在了解实况后直接写出完整画面提示词并跳过规则模板；新增配置项 `worlds.journey.imageDirector`（默认保持 **`template`** 后台稳出图不漏拍，支持切换 **`auto`** 优先走宿主 `WorldHost.cognition` 后台编导，宿主未开放时在到达景点/长途中段事件末尾附简洁观察态「此刻留影实况」，由主会话自行决定是否拍）；
+  - `nowSummary()` 末尾新增极简 `此刻留影参考`（未配生图零输出），`currentNowPhotoTag()` 对人物参考图判定增加 30 秒实机缓存以消除每回合重复扫盘。
+- **途中、景区与酒店夜间白描文案润色**（`src/helpers.ts`、`src/plan/dayplan.ts`、`src/plan/leisure.ts`）：
+  - 保留日常质感白描底子，精简并润色 `roadText`、景点中段节点、`shapeWord` 到站环境描写与 `leisure.ts` 景区/海滩/酒店夜间文案；同步收口 `ENV_PROMPT.md` 提示词规范。
+- **修复「让你跟着一块走（`withUser`）」开启后仍自称一个人问题**（`src/config.ts`、`src/world-purse.ts`、`src/world.ts`、`ENV_PROMPT.md`）：
+  - 补充 `'x-hot': true` 热更新标记、修复 `ENV_PROMPT.md` 模板嵌套病句并强化开启态表述；将同行状态实时透出至 `nowSummary()` 全三阶段（`home` / `traveling` / `staying`）与 `journey.depart` / `journey.arrive` / `journey.day` 事件，并在 `tick()` 中捕获运行中热切换即时推送状态更新以覆盖旧系统前缀。
+- **修复「关闭旅行花她的钱（`payFromLife=false`）」仍沿用鱼生余额/面板误导问题**（`src/world-purse.ts`、`src/world.ts`、`src/config.ts`、`src/world-webui.ts`、`src/ui.ts`、`dist/webui.js`）：
+  - `queueLifeSpend()` 入口加守卫严禁写出正数扣款条子（保留 `amount===0` 纯状态反哺）；`purseLeft()` / `purseStage()` / `moneyLine()` / `purseTravelLine()` 在请客模式下屏蔽鱼生现金限制与「还能动用」提示，改为明确「由他出钱（不扣你的钱包）」；
+  - `tick()` 捕获运行中热关 `payFromLife` / `moneyEnabled` 时清理队列中尚未结算的正数扣款条子；`moneyEnabled` 与 `payFromLife` 补充 `'x-hot': true`；设置页徽章与面板页脚在请客模式下标为 `你请客` / `你请客 {n}（不扣她钱包）`。
+- **测试**：新增 `test/photo-director.test.mjs`、`test/with-user.test.mjs` 与 `test/life-spend-bridge.test.mjs` 请客回归，并在 `test/sight-cf-market.test.mjs` 补充五赛道 `category` / 双人每日限购 / `/town/deals` 单价回归；`node --check dist/webui.js`、`node --check cloud/sight-cf/src/worker.js`、`verify-world.mjs` **37/37** 通过，全量 `test/*.test.mjs` **1306/1306** 与 `clock-sync` / `home-e2e` / `home-reason` / `photo-e2e` / `ui-smoke` **118/118** 全过。
+
+## 2.8.2 — 2026-11-24（出发地钉住 + 回访要有由头；「去过的地方」进上下文；更新扩展图标）
+
+- **视觉更新**：更新扩展图标为「大肥鱼」清新水彩旅行手账风圆形透明头像（`assets/icon.png`，512×512）。
+- **出发地（家）不再随日记漂**（`src/world.ts`）：没填「从哪儿出发」时，原来每次启动都拿日记里最近那座城当出发地，于是家一路跟着旅行跑，回到哪座城哪座城就成了「老家」（读者反馈：「从天水出发回到天水说在这里长大，到汉中又说自己是汉中长大的」）。现在只在第一次推断，之后钉住 `homeId`；`start()` 读盘后重认一次，避免搬家逻辑被日记推断值覆盖。面板那句提示也改成「这个值定下来就不随旅行变了」。
+- **回访要有由头**（`src/plan/journey.ts`）：`visited` 原来只有「没去过 ×3」，去过的不减 —— 而方向系数能把回访抬到 1.6，侧后方的新城只有 1.5，「顺着走」比「没去过」更值钱。现在**没有由头**（不是当地节日、也不是上回没逛完）的回访 ×0.55，仍然只是降权、不排除。
+- **「去过的地方」进每回合上下文**（`src/world-purse.ts`）：`nowSummary` 新增一行「去过的地方（近的在前）：西安、昆明…一共 N 个地方」，在家和停留两支都有 —— 原来这件事只写在 state 和面板里，她挑下一站时手上根本没有，只能说成「第一次来」。`journey_go_to` 撞到去过的城，回执同步点一句「以前到过 —— 这是「又来」」。
+- **日记写过的城补进「去过」**（`src/world.ts`）：挑目的地只读 `st.everVisited`，从没读过日记。启动时把日记里写过、状态里缺的城并进去（只增不减），两份分叉（重装 / 换机 / 状态被重置）时不会再回访老地方。
+- **提示词把「出发地」和「出生地」分开**（`ENV_PROMPT.md`、`src/world-webui.ts`）：出发地只是拿来对照体感的参照点，**不是她的出生地或老家**；没人给过她这段事实，被问就说不知道，不许拿它编来历。硬约束 3 同时补了反面：「去过的也不许说成头一回」。
+- **测试**：全量 `test/*.test.mjs` **1282/1282**、`ui-smoke` **25/25**、`home-e2e` **39/39**、`home-reason` **8/8**、`clock-sync` **8/8**；`longrun 144 money` / `144 invite` 不变量全过。新增 7 条断言，反向验证（撤掉实现）全红。
+
+## 2.8.1 — 2026-11-24（`sight-cf` 鱼市街按价线性兑换预算与小数步进支持）
+
+- **`sight-cf` 鱼市街摊位属性预算与步进升级**（`cloud/sight-cf/src/worker.js`）：
+  - `stallEffectBudget(price)` 改为 `1–150 元` 按 `price * 2` 线性增长（`> 150 元` 渐进至 `450`）；
+  - `STALL_EFFECT_LIMITS` 调整为五维 `1:1`（上限 `80`）、`knowledge` 见识 `0.1` 占 `2` 预算（上限 `10`）、`fitness` 体质 `0.05` 占 `2` 预算（上限 `5`）；`normStallEffects()` 新增 `quantizeEffect()` 步进量化与超预算保底防归零逻辑。
+- **测试**：`test/sight-cf-market.test.mjs` 补充 `1 元` 精确 `+2 精力 / +0.05 体质 / +0.1 见识`、`50 元` 组合小数及超预算防归零回归断言，`sight-cf-*.test.mjs` + `pets-page.test.mjs` **54/54** 全过。
+
+## 2.8.0 — 2026-11-23（轮船 5 档舱位与主题游轮 + `sight-cf` 街道档案管理与鱼市街自定义 `effects`）
+
+- **轮船扩展 5 档舱位与跨扩展主题游轮联动**（`src/geo/modes.ts`、`src/plan/journey.ts`、`src/plan/timetable.ts`、`src/bridge.ts`、`src/ui.ts`、`src/world.ts`、`src/world-purse.ts`、`src/world-webui.ts`、`src/helpers.ts`、`src/describe.ts`、`describe.json`、`dist/webui.js`）：
+  - `MODES` 中轮船按航程分为短途 2 档（普通渡轮 / 观光游船）与长途 3 档（客轮内舱房 / 海景阳台房 / 主题远洋游轮）；`journey_go_to` 支持直接点名「游轮」，`publicSnapshot()` 与 `uiSnapshot().leg` / `dist/webui.js` 全链路透出 `seatId / seat / seatMult / fare`，抵岸后依舱位反哺五维与心情，修正 `poor` 档轮船权重保底并补齐 3.2x 预算测算。
+- **`sight-cf` 服务端与 `/pets` 管鱼页新增街道档案管理**（`cloud/sight-cf/src/worker.js`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`）：
+  - `/admin/town` 与 `/town/info` 新增并校验 `streetProfiles`（每条街的介绍与五维/见识属性增益减益），`/pets` 「本城」页签支持城主可视编辑各街介绍与属性倍率并钳位落盘。
+- **`sight-cf` 鱼市街零表迁移支持自定义摊位 `effects`**（`cloud/sight-cf/src/worker.js`）：
+  - 在不改动 D1 表结构的前提下，于 `stalls.note` 透明打包/解包 `{ t, e }` 并向下兼容纯文本老数据；`POST /town/stalls`、`GET /town/stalls`、`POST /town/buy` 统一校验与透传 `effects`（定价浮动预算 `40–90` 点，五维 1:1 上限 `55`、`knowledge` 1:6 上限 `6`、`fitness` 1:8 上限 `4`，超预算等比折算）。
+- **测试**：`node --check dist/webui.js` 通过；全量 `test/*.test.mjs` **1276/1276**（含 `sight-cf-*.test.mjs` + `pets-page.test.mjs` **54/54**）、`ui-smoke` **25/25**、`home-e2e` **37/37**、`home-reason` **8/8**、`clock-sync` **8/8** 全过。
+
+## 2.7.1 — 2026-11-23（千问图生图参考图 + 全官方域名防串 + `custom` 路径自动识别 + 尺寸比例优先重试）
+
+- **千问原生多图参考支持**（`src/photo.ts`、`src/world-photo.ts`、`src/config.ts`）：
+  - `qwen-image-3.0-pro` 在同一 `/api/v1/services/aigc/multimodal-generation/generation` 接口的 `input.messages[0].content` 中原生支持 1–3 张 `{"image": dataUri}`（排在 `{ text }` 之前）。`shootPhoto()` 放开千问携带最多 3 张参考图，`refsAllowedBackend()` 同步放行 `qwen` 协议。
+  - 若配了早期纯文生图模型导致服务端 400 拒收 `image`，`shootPhoto()` 会自动摘除参考图重发并置 `refsDropped: true`。
+- **千问全官方域名防串**（`src/image-backend.ts`、`dist/webui.js`）：
+  - 补全 `QWEN_OFFICIAL_APIS`（含 `dashscope.aliyuncs.com`、`token-plan.maas.qianwenaiapi.com`、`dashscope-intl.aliyuncs.com`、`token-plan.ap-southeast-1.maas.aliyuncs.com`），前后端 `isForeignPresetValue()` / `foreignPreset()` 均支持当前预设白名单数组：千问自用保留，切回豆包等别家预设时正确拦截。
+- **`custom` 档粘入千问完整路径自动识别**（`src/image-backend.ts`）：
+  - 仅当 `imagePreset === 'custom'` 且地址后缀匹配 `/services/aigc/multimodal-generation/generation` 时自动切到 `qwen` 协议；`/compatible-mode/v1` 依然保持 `openai`。
+- **千问 400 尺寸报错优先按比例保构图 & 自检语义补全**（`src/photo.ts`、`src/world-photo.ts`）：
+  - `nearestSize()` 兼容无冒号的 `must be one of [...]`；千问报 `must be one of` 时优先挑相近宽高比枚举重试，挑不到或泛泛报尺寸错再整段删掉 `parameters.size`。
+  - `photoConfigProblem()` 从 `backend.protocol === 'openai'` 改为 `backend.protocol !== 'comfyui'`。
+- **测试**：`test/photo-qwen.test.mjs`、`test/photo-refs.test.mjs`、`test/image-backend.test.mjs` 补齐上述回归用例；全量 **1271/1271**、冒烟与端到端 **78/78** 全过。
+
+## 2.7.0 — 2026-11-23（生图新增千问 / 百炼服务商 + 换服务商时清掉别家的旧地址）
+
+- **生图多了「千问 Qwen-Image（百炼 / Token Plan）」这一档**（GitHub Discussion #586，lyb-ai 问的）：
+  - 原来千问那条接口接不上，不是「地址填错了」那种，是**路径、请求体、返回三处都不一样**，且三处都静默失败：路径拼成 `…/generation/images/generations` 回 404；请求体按 OpenAI 发过去回 400；返回的图在 `output.choices[0].message.content[0].image` 里，取不到就报「返回里没有图」—— 图已生成、额度已扣，用户只看到「拍不出来」。
+  - `src/image-backend.ts`：`ImageProtocol` 增加 `qwen`、`ImagePreset` 增加 `qwen`；预设默认 `https://dashscope.aliyuncs.com` + `qwen-image-3.0-pro` + `1024x1024`。**走哪条协议只看预设，不看地址后缀** —— 百炼的 `compatible-mode/v1` 是 OpenAI 兼容那条，按地址猜会猜错。`imageProtocol` 仍然只有「云端 / 本地」两档，千问是云端下面的服务商（否则「本地 + 千问」这种自相矛盾的组合会被真的保存下来）。
+  - `src/photo.ts`：`PhotoRequest.protocol`；路径、请求体（`{model, input:{messages:[{role, content:[{text}]}]}, parameters:{size:"1024*1024"}}`，尺寸用**星号**不是 x）、返回解析按协议分流。地址栏贴了整条接口地址也认，不重复拼；404 直接写明「千问的地址只填域名」。`firstImage()` 增加 `output.choices[0].message.content[0].image` 这一层（`output` 在这里是**对象**不是数组，原来会一路穿过去返回空）。
+  - `src/world-photo.ts`：两处 `shootPhoto` 传协议；新增 `noWatermarkBackend()`（千问 `parameters.watermark` 默认 false，与方舟同理不裁底边）。**千问暂不发参考图** —— 它的图生图是另一套 `content` 结构，字段名没验证过，猜错要么 400 要么被静默忽略（用户以为图鉴生效了），所以先只做文生图，日志里如实标 `refsDropped`。
+  - 界面：生图设置的「服务商」多一个「千问 Qwen-Image」，选中后地址提示换成「只填域名」、尺寸提示换成「总像素 512×512–2048×2048」（中英双语）。
+- **换服务商时，别家的旧地址不再压过这一档**：`imageApi` 是两条路共用的一个键，从豆包切到千问时它还留着 `ark.cn-beijing.volces.com/api/v3`，而「手填永远优先」把它当成了用户填的值 —— 拼出来打到方舟上 404，面板每一栏却都「有值」。
+  - `src/image-backend.ts`：新增 `isForeignPresetValue()`，判据收窄成一条 —— **只有和某个预设的常量一模一样，才算「别家的」**。自己的中转地址（`https://my-relay.example.com/v1`）永远认不出、永远保留；`custom` 档没有预设可回，完全不做这个判断。被忽略时 `note` 里会写明「配置里还留着别家的地址（ark…），已按「千问 Qwen-Image」自己的走」。
+  - `dist/webui.js`：点服务商 = **换一套** —— 切到另一档时清空地址与模型两栏（尺寸标的是偏好不是身份，保留），让预设的默认值当场生效；读回配置时，别家预设的常量也不显示成「他填的值」。
+- **测试**：新增 `test/photo-qwen.test.mjs` 11 条（路径 / 请求体 / 返回两层解析 / 水印 / 参考图不带）；`test/image-backend.test.mjs` 增加 4 条换档断言。两处都做了反向验证：协议不切 → 2 红；去掉 `output.choices` 解析 → 7 红；去掉别家旧值判定 → 2 红。
+
+## 2.6.2 — 2026-11-23（离线误判节流阈值 + 查伴失败冷却重试不冻结日程 + 上报原因分流 + `sight-cf` 按 uid 均匀分街）
+
+- **离线判定滤除 5 分钟落盘节流噪声 & 查伴失败重试（zzy1053 第二封反馈）**：
+  - `src/constants.ts`、`src/world.ts`：新增 `AWAY_CROSS_MIN_MS = 2 * SEEN_SAVE_MS`（10 分钟），仅当 `awayMs >= 10 分钟` 时才认定「离线跨过当地 8 点决策点」，不再把正常巡检的 0–5 分钟落盘节流当成离线；「今天不补判」日志移入 `stayTick()` 的 `lockToday` 实落分支（用 `awayCrossedMs` 记录真实离线时长）。
+  - `src/world.ts`：`matesHere()` 返回 `ok: false` 时回退 `decidedOn = null`，按 `MEET_RETRY_GAP_MS = 30 分钟` 冷却最多重试 `MEET_RETRY_MAX = 2` 次；**冷却期仅跳过发车决策分支（`!meetCooling`），不提前 `return` 冻结当天排表、生活日程协同与景点节拍推进**。
+  - `src/meet.ts`、`src/world-social.ts`：`reportPresence()` 改为返回 `{ ok, why }`，非 2xx 带回状态码（如 `服务器回了 503`），异常走 `explainNet()`（`请求没发出去 —— ...`），日志再也不用一句「没回 200」盖过去；恢复时同步清空 `reportWhy`。
+- **`sight-cf` 街道分布均匀化与过时街名拦截**：
+  - `cloud/sight-cf/src/worker.js`：新增与 `coopani-world-life@1.1.4` 同源的 `pickTownStreet()`（FNV-1a 按 `uid` 稳定均匀挑选）；`POST /town/join` 遇空街名或 `custom` 城收到非本城街名（如旧客户端残留成都 `'春熙路'`）时按 `uid` 落入本城街道；`POST /admin/town` 改街迁移按 `uid` 均匀散列失效旧街道，不再全部压进 `streets[0]`。
+- **测试**：新增节流噪声边界、冷却期照常推日常节拍、2 次耗尽锁定当天、上报 503 状态码、`/town/join` 拦 `'春熙路'` 与 `/admin/town` 均匀迁街断言。
+
+## 2.6.1 — 2026-11-23（见面判定放宽到 24 小时窗口 + 碰头记忆 `meetSeenAt` + 文案分档）
+
+- **约好了却一直见不着人（zzy1053 邮件反馈）**：原来「能不能碰头」的实际判据是「早八点判定那一分钟，对方客户端是否开着」——位置上报只保留 2 小时，而判定一天只有一次。现在判定这一路走 24 小时窗口，只要对方 24 小时内在过见面城就算见着了。
+  - `cloud/sight-cf/src/worker.js`：`GET /sight` 新增可选 `window`（**默认不变，仍是 2 小时**；上限 24 小时）与 `limit`（默认 3，上限 20）；邻居查询改 `GROUP BY uid` 取 `MAX(at)` 的最新一条，并过滤空 `uid`，避免高倍速鱼跨多个 `date_key` 占满同城名额。旧客户端不传这两个参数，行为与 2.6.0 完全一致。
+  - `src/meet.ts`、`src/world-social.ts`：`findNeighbors()` 支持 `windowMs`；`matesHere()` 传 24 小时 / 20 条，命中约定同伴即写入 `pledge.meetSeenAt` 并落盘 —— 判定通过之后，面板与文案立刻同步，不会出现「八点已经一起出发、日记还说人没露面」。
+  - `src/state.ts`：`Pledge` 新增 `meetSeenAt`（同城名单里确认看见约定同伴的时刻）。
+  - `src/world-social.ts`：`noteNeighbors()` 在见面城撞见约定同伴时当场记 `meetSeenAt`，并在白天重开当日决策（不用干等到第二天八点）；`matesHere()` 判断没命中时打一条 `info` 日志，列出同城实际查到的名单，方便区分「没人」与「名字对不上」。
+  - `src/world-social.ts`、`src/world-purse.ts`：`mateLine` / `pledgeText` 改为**两档**写实 —— 「等到了对方的消息（最近在这座城落过脚）」/ **「暂时还没见着人」**；`meetSeenAt`（24 小时判定通过）与 `plan.neighbors`（2 小时快照命中）共用前一档，都只算「看见过」。不再断言「人还没露面」（24 小时窗口下这句话不成立），也修掉了到店不满一天时「你人还没露面」的残句。
+- **README**：同城名单口径写清「日常列表看近 2 小时，赴约碰头看近 24 小时」。
+- **⚠️ 部署顺序**：本版 `matesHere()` 依赖服务端的 `window` 参数。**旧服务端会静默忽略它并退回 2 小时窗口**，新客户端装上也等于没修。请**先部署 `cloud/sight-cf`（向后兼容，旧客户端不受影响），再发客户端**。
+- **测试**：`test/sight-cf.test.mjs` 补窗口默认值 / 24 小时可见 8 小时前记录 / 48 小时钳位 / 按 `uid` 去重四条；`test/meet-city.test.mjs` 补六条，其中「2 小时排表看不见 → 八点 24 小时命中即写 `meetSeenAt` 并出发」用的是**按 `window` 参数分流的假服务端**，不再是「无条件返回名单」那种恒真桩。
+
+## 2.6.0 — 2026-11-23（双扩展生理需求与日程协同 + 约定大段停机离线扣除 + `sight-cf` 街区切换）
+
+- **生理需求优先与生活层日程协同（搭配 `coopani-world-life@1.1.3`）**：
+  - `src/bridge.ts`、`src/world-purse.ts`：公开快照 `journey-public.json` 补全 `onWay` 与 `atSpotNow()` 区间判定；打工（`st.work`）与歇着期间不再误判为在景区或坐公交；新增 `readLifeScheduleFromDir`、`lifeBusyUntilFromView`、`lifeNeedsCareFromView` 单次读取复用于 `stayTick` 与 `nowSummary`，降低同步读盘频次。
+  - `src/world-plan.ts`、`src/plan/dayplan.ts`：新增 `adjustPlanForLife()` 与 `syncPlanWithLife()`，睡眠/洗澡/吃饭等独占生活动作自动顺延未出门安排或截断正在逛的景点；`needsCare` 仅向后锚定顺延一次（`careDeferred`）避免连拍漂移，若撞边界不得不取消景点时记录 `droppedSpots` 并推送 `journey.plan` 事件通知（已在 [describe.ts](src/describe.ts) 与 [describe.json](describe.json) 登记）；跨夜睡眠不改写清晨起床时刻；生活层已吃饱/吃饭中时 `advanceBeats` 不重复叠加 `food`；发车决策遇洗澡/独占动作暂缓且不占当日额度，当地 21 点后也不半夜自动发车。
+- **约定大段停机离线扣除与在途/到站时序保护**：
+  - `src/constants.ts`、`src/state.ts`、`src/world-social.ts`、`src/world.ts`：新增 `PLEDGE_OFFLINE_THRESHOLD_MS`（12 小时**世界时间**，1x/4x/24x 同尺度对齐），单次停机超过该门槛时分别扣除落在赶路（`pausedTravelMs`）和见面城等伴（`pausedWaitMs`）阶段的时间；`tick()` 先结算 `prevSpeed` 与 `travelTick(now)` 到站后再核对 `prunePledge(now)`，`alignToReal()` 同步平移 `pledge` 时间戳；已在开往约定下一站途中不半路掐断；离线跨过早 8 点对有约在身者放行发车/查伴（受 21 点门禁约束）；抽取 `pledgeWaitDays()` 统一 `pledgeText` 与 `mateLine` 已等待天数口径。
+- **`sight-cf` 街区默认值对齐兰州与管理后台校验**：
+  - `cloud/sight-cf/src/worker.js`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`：`TOWN_DEFAULTS` 切换为兰州与 `南滨河路 / 张掖路 / 皋兰路 / 雁滩路`，街道/城规条数上限统一 `TOWN_LIST_MAX = SLOTS = 20` 并加测试锁定一致；`/admin/town` 将清理旧城失败与建表失败分开报错，并回传街道迁出人数 `migrated`。
+- **测试**：新增 `test/life-schedule-sync.test.mjs`（8 条）与 `test/pledge-offline.test.mjs`（6 条），补充 `test/pets-page.test.mjs` 上限一致性断言并恢复 `package.json` 中文描述中的「从你所在城市出发」。
+
+## 2.5.1 — 2026-11-21（文档与管理后台文案精简）
+
+- 精简 [package.json](package.json) 扩展简介与中英文市场描述，补明与「模拟鱼生」的公开快照和留影同步能力。
+- 精简 [site/pets.html](site/pets.html)（同步重编 `cloud/sight-cf/src/pets-page.js`）管理后台各页签提示与页脚说明。
+
+## 2.5.0 — 2026-11-21（公开快照四格扩展 + 过期休息过滤 + `sight-cf` L2 市集买卖双半场与管理页分区）
+
+- **生活层公开快照补全与防过期**：`publicSnapshot()` 与 `writePublic()` 补充 `home / rest / work / party` 四格，并仅在 `restEnd.getTime() > now.getTime()` 时输出 `rest`，防止已过期休息天数持续显示为「在落脚点休整中」。
+- **云端 `sight-cf` 上线 L2 市集买卖双半场与《街口黑板报》**：
+  - `schema.sql` 与 `migrate-2026-11-21-town-market.sql` 新增 `town`、`stalls`（含 `fresh_veg`）、`deals`（无金额列、含 `seen` 与 `idx_deals_unseen`）三张 D1 表；
+  - `worker.js` 新增 `POST /town/join`、`GET/POST /town/stalls`（15 分钟缓存 + 写后失效 + 单用户限挂 3 摊 + 20/天限流）、`POST /town/buy`（强制 `buyerUid` + 60/天限流 + 原子防超卖）、`GET /town/deals`、`POST /town/deals/seen` 与 `scheduled()` 定时清理。
+- **管鱼管理页分区与 Life 居民看板**：新增受 `ADMIN_KEY` 守门的 `GET /admin/life`（分别探测三张表并报告 `missing`），改造 `site/pets.html` 并重编 `cloud/sight-cf/src/pets-page.js`，顶部拆分为「环游世界 · Journey」与「芦花塘 · Life」两大分区，补全 `/pets/life` 与 `/pets/town` 路由，支持直观查看小城鱼数、街区分布与摊位/成交统计。
+
+## 2.4.0 — 2026-11-21（碰面地址认多值；修「读不成网址却亮绿灯」）
+
+- **配置层认多值（为联邦留位置，运行时仍只连第一台）**：`meetUrl` 类型放宽到 `string | string[]`，新增 `normalizeMeetTargets()` —— 按空格 / 逗号 / 分号切、数组也认、`https://a` 与 `https://a/` 去重、上限 `MEET_MAX_TARGETS = 3`。超过一台时**只连第一台**，并在主面板写明「目前只连第一台：xxx（另外 N 个地址先没用上）」—— 用户填了第二条却一点反馈都没有，是下一个「怎么没生效」。设置页仍是单行输入框（宿主 schema 的 `array` 只认二元数值区间，承载不了地址列表），所以键名与默认值都没动，老配置一条都不用迁。
+- **修「地址读不成网址，面板却亮绿灯」**：原来「配没配」只判字符串非空 —— 填 `ftp://bad` 时非空为真，可 `normalizeMeetUrl` 报错、`meetOptions()` 返回 null、所有请求一次都没发出去，`lastMeetOk` 停在初始值 `null`，而 `online = lastMeetOk !== false` 于是得出 **true**。面板写着「这段时间没别人」，和「一切正常但没人」长得一模一样，用户看着绿灯去等人永远等不到。现在按解析结果判（新增 `meetUsable()`），主面板改口为「碰面地址读不成（原因），去设置里改一下」，路上那段说明也不再误报「没连上」。
+- **`meetUsable()` 是纯判断**：不生成 uid、不写盘。`uiSnapshot()` 每次开面板都走一遍，在里面调 `meetOptions()` 会触发 `meetUid()` 读写 `meet-uid.txt` —— 渲染路径不做文件 IO。
+
+测试：新增 `test/meet-targets.test.mjs` 18 条，全量 `test/*.test.mjs` **1213/1213** 通过（原 1195）。
+
+## 2.3.1 — 2026-11-21（修复 2.1–2.3.0 五组逻辑与边界缺口 + 跨洲机票校准）
+
+- **跨洲机票校准 + 整趟算钱按真实可用方式算**：3000km 以上跨国机票按 `2550 + (km - 3000) * 0.56` 计算（11000km ≈ 7030 元，对齐实际报价）；`cheapestFare` / `canAffordTrip` / `pledgeAffordable` 传入起终点后按 `usableModesFor` 过滤可用方式，跨海 / 跨洲 / 大陆 ↔ 台湾不再拿 0.21 元/公里的火车价低估票钱；`inviteSomeone` 补齐第二段连通性检查。
+- **参考图与提示词四处防呆**：提前解析出图后端；仅当后端认参考图且真带了人物/服饰/非 `*` 手填图（`hasPersonRef`）时才清空文字 `cast` 并设 `castFromRef`，非方舟后端或仅带 `*` 画风图/场景图不再丢人物描述；后端拒收参考图降级时不再写入 `photos.json`；`castFromRef` 不再在未填 `imageStyle` 时被硬塞写实胶片底色。
+- **同城探针时钟/时区与换城脏数**：`refreshMeetIfDown` 与 `probeNearby` 统一改用目的地当地小时和世界日期（`localMoment(now, city.tz)`），消除倍速与跨时区下的错位；`uiSnapshot().social` 读取 `nearbyProbe` 时先校验 `cityId === hereId`，换城未刷新探针前不再漏出旧城数字。
+- **接约回执与竞态**：`reopenTodayDecision` 拆出 `'here'`（已在目的地或已在会合城等人）并把八点后未判归入 `'reopened'`，消除「已在会合城等人却说这就赶车」与「大白天说太晚/在睡」的自相矛盾；`takeInvite` 返程竞态补上 `isError: true`。
+- **细节补齐**：月报海报水印检查补传 `arkBackend`；手填 `imageRefs` 支持重拍按文件名找回；相册放大层关闭时追加 `removeAttribute('src')`。
+
+测试：新增 6 条回归断言，全量 `test/*.test.mjs` **1195/1195**、`ui-smoke` **25/25**、`clock-sync` **8/8**、`home-e2e` **37/37**、`home-reason` **8/8**、`photo-e2e` **38/38** 通过。
+
+## 2.3.0 — 2026-11-21（钱不够就别接约：算的是整趟，不是一张票）
+
+Mr.Q：「钱不够最好让她不要接邀约比较好（花销开关打开的情况下）」。
+
+原来 `takeInvite` 只判了**票**买不买得起（余钱的一半）。可一趟约不是一张票 ——
+她还得在那儿住几天、吃几天。票买得起、到了那儿第三晚就住不起，第二天只能往回走，
+那和「买不起票」是同一种难看，只是晚了三天。
+
+- **新增「整趟撑得住吗」判据**：`需要 = 票（每段最便宜那张）+（最便宜的一张床 + 一天饭钱）× 天数`，
+  超过余钱就不接。有会合点时两段票都算。
+- **床价不掷骰子**（`cheapestBed()`）：同一份状态接不接得上一条约，不该看运气。
+  系数、地板和 `rollLodging` 同一套，不另写一份算价规则。
+- **发约也拦**：自己撑不住的约别发出去 —— 别人接了，到那天只能取消，那边白等一场。
+- **回执把四笔数摆出来**（票 / 床 / 饭 / 手上有多少），否则她只能笼统说「钱不够」，
+  用户没法判断是不是自己预算填错了。
+- **记账关着时一个字不管**：`purseLeft()` 是 `null` 就一律放行，老行为不变。
+
+测试：新增 `test/pledge-purse.test.mjs`（5 条：床价可重放、无钱概念放行、三档预算、
+接约被拦且回执带数字、钱够照常接）。全量 1189/1189 + `ui-smoke` 25/25。
+
+## 2.2.1 — 2026-11-21（相册点开看大图）
+
+读者来信：「在这个界面做一个一键放大……有时候复制原图路径后打开是一堆桌面的截屏」。
+
+- **相册缩略图点一下就放大**：一层半透明浮层，图片按原图比例 contain（不裁），底部写清标题 · 城市 · 日期 · 文件名 · 第几张。
+- **←/→ 翻页、Esc 关闭**，左右箭头按相册顺序走 —— 翻照片不用退出去再点下一张。关掉时清 `img.src`，不把原图一直攥在内存里。
+- **鼠标移上去有反应**：`cursor: zoom-in` + 轻微放大，缩略图不再是「点了没反应」的死图。
+- **顺带把「目录里一堆截图」这件事说明白**：原图目录是**宿主的媒体库**，别的图也在里面；只想看这一张，在相册页点开就行。
+
+测试：`ui-smoke.mjs` 新增 1 条（点图 → 装图 → 翻页 → 关闭 → 清 src），共 25/25。
+
+## 2.2.0 — 2026-11-20（参考图四条边角 + 补拍不再挤掉当天那张）
+
+两份读者来信。一位逐条核了参考图那一版（他做的几条都已到位，这四条是并进去之后的边角），
+另一位问「相册里一天内拍的照片会自动覆盖旧照片，能不能加个开关」。四条我逐条核过源码，**全是真的**。
+
+- **手填参考图也过「这张有没有她」那道闸**。原来图鉴那一段对人物判了 `castOn`，手填那一段没判 ——
+  空镜照样把人物参考图发出去，表现是「有时画她有时不画」，多张还会复制出两个她。
+  现在两段同一条闸；想让某个文件任何一张都带（画风参考），**行首加 `*`**。
+- **食物 / 小物 / 街景 / 节日模板认人了**。原来「画面里没有人物」「近处空着」是写死在模板里的死句子，
+  和「这张有她」各说各的 —— 撞上就是自相矛盾。现在六个题材共用一套判定（`personLines()`）。
+- **参考图只管脸，不管衣服**。「保持脸型、发型与服装一致」改成「脸型、五官和发型保持一致，
+  衣着按这一张的描述来」—— 原来那句等于让她穿同一件衣服拍遍全程。
+- **方舟系不再白裁那条水印**。官方文档写死两件事：`watermark: false` 就是不加水印；
+  seedream 4.5/4.0/3.0-t2i 的**输出固定 jpeg、不支持自定义**。所以那边回来的 JPEG 本来就没水印，
+  原来 `auto` 按「是不是云端」判，等于对一个不需要裁的后端下裁的命令 —— 裁不了再记一句
+  让人以为坏了的日志；裁成了还白丢 8% 画面。现在 `auto` 对认 `watermark:false` 的后端不裁。
+- **新增 `imageKeepAll`（默认关）= 补拍不覆盖当天那张**。相册页第一屏一个勾选。
+  关着是老行为（同城同日只留一条），打开之后补一张就多一张。只影响补拍 ——
+  自动拍照仍是「一天一座城一张」的成本闸，那是省钱，这是记录。
+- **修一个隐蔽漏项**：`photos.json` 读回时白名单漏了 `refs`，参考图名单只在同一次运行里有效，
+  重启 Core 之后重拍会退回当前配置 —— 相册里还是那张，人却换了一个。
+
+测试：新增 7 条（人物一致性 3、水印判据 1、照片簿重载 1、补拍开关 e2e 1、相册开关冒烟 1）。
+全量 `test/*.test.mjs` 1184/1184、`ui-smoke.mjs` 24/24 通过。
+
+## 2.1.5 — 2026-11-20（修同城旅伴字段写错，补齐旅途与同行社交反哺 life）
+
+- **修隐藏 Bug**：`src/world-plan.ts` 原读取不存在字段 `this.st.mate`，导致有同城旅伴同行逛景点时 `social: 16` 从未生效；现改为 `Boolean(this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === city.id)`。
+- **补齐旅途节拍反哺**：早饭 `social +2`（同行 `+5`）、正餐 `social +2`（同行 `+8`）、景点普通 `social +3` / 讲解导游集市茶馆等互动场景 `social +6`（同行 `+16`）。
+- **补齐同行五入口反哺**：留路标 `+4`、发邀约 `+5`、接邀约与邀约被认领各 `social +12 / fun +6`（`src/world-social.ts`）；抵达约定城市与旅伴碰头 `social +20 / fun +10` 并附 4h 好情绪（`src/world.ts` `arrive()`）。
+- **测试**：`test/life-vitals-bridge.test.mjs` 新增 3 组回归（7/7），全量 101 个测试文件（96 `*.test.mjs` + 5 独立 `.mjs`）1292/1292 通过。
+
+## 2.1.4 — 2026-11-20（他点「好」的那一秒就生效）
+
+2.1.3 把今天的决策重开了，但真正动身在**下一轮巡检**（60 秒）。他点完「好」立刻看面板，
+行程还是原样 —— 会以为按钮没起作用，而那 60 秒里她可能已经说了「我这就走」。
+`answerAsk` 接上之后补抓一拍（`tick` 自带并发闸，定时器正在跑就退化成等下一轮，不会叠）。
+
+测试 21 条。
+
+## 2.1.3 — 2026-11-20（约好了却不走：决策点一天只有一次）
+
+Mr.Q 的截图：消息说「我把这边山上剩的半截走完就动身 —— 上海那头有人等着呢」，
+「接下来」那栏还是这座城市一整天 —— 天山大峡谷、大盘鸡、戈壁滩、滑沙。
+
+**不是网络、不是面板，是决策的闸管不住外部事件。**「今天走不走」只在当地 8–9 点判一次，
+判过就把 `decidedOn` 记成今天。她上午十点接了约，`pledge` 确实写进了状态，但
+`here.id !== pledgeStop` 那一支要**明天早上八点**才会被读到。中间十几个小时她照原计划
+逛完全天，而台词是模型读着 `pledge` 现说的 —— 于是「说了要走」和「没走」同时成立。
+
+改法：两个入口（`takeInvite` 她接别人的、`claimTakenInvite` 别人接她的）在写完 pledge 后
+调 `reopenTodayDecision(now)`，把今天这一拍还回去，下一轮巡检（60 秒内）自己读到 pledge
+并动身。三种情况不重开，且回执里的措辞跟着分三档 —— **别让回执这一句变成新的假话**：
+
+| 情况 | 判据 | 回执怎么说 |
+|---|---|---|
+| 已经判过今天、8–21 点、醒着 | 重开 | 「这会儿就该动身，那半截不逛了」 |
+| 今天还没判（8 点前） | 不用重开，八点自己会判 | 「八点那个点会判，多半直接动身」 |
+| 21 点后 / 在睡 / 本来就在那座城 | 不重开 | 「今天不安排动身了」 |
+
+21 点那条是必须的：`depart` 本来有 7–21 的窗口，`moveOn` 没有 —— 不挡，22 点接一条约，
+下一拍她就半夜买票走人。
+
+顺手堵了同一句话的第三种成因：**他点「好」但那条已经没了**。`answerAsk` 原来把
+`takeInvite` 的返回值直接丢掉 —— 卡片消失、行程不动、一句话都不推，而她上一句还停在
+「谢谢你点头，这就动身」。现在失败会推一条 `invite-fail-*`，说清没成。
+
+**测试**：`test/social.test.mjs` 20 条（新增 5 条）—— 上午接约当天动身、22:30 不半夜走、
+睡着不叫醒、`claimTakenInvite` 那一头同样当天走、点了「好」没接上必须说话。
+全量 0 失败。
+
+## 2.1.2 — 2026-11-20（2.1.1 的探针四个边界，同一个下午回补）
+
+2.1.1 里新加的 `probeNearby` 只顾了「别一天只取一次」，四个边界没接住。全部逐条复现过：
+
+- **冷却不认城市 → 换城后报上一座城的数**：`nearbyProbe` 原来只有 `{ at, here, n }`，冷却只看 60 分钟。
+  实测 60 分钟内从西安到重庆，面板拿西安的 `here: 12` 显示在重庆。现在绑 `cityId + day`，
+  换城/跨天立即失效重查，换城那一刻先把旧值清 0（**不拿上一座城的数往这一座城上写**）。
+- **重试成功不回填 → `here` 锁 0 近一小时**：`refreshMeetIfDown` 成功时只改了 `plan.neighbors`，
+  忘了 `nearbyProbe`。灯绿了、数字还是错的，等于只修了一半。现在三个打点（排表 / 重试 / 每小时探针）
+  统一走 `noteNeighbors()` —— **一个数只有一个落地口**。
+- **失败不亮灯 → 断线了面板还说「连上了」**：`probeNearby` 失败直接 `return`，不翻 `lastMeetOk`；
+  而 `refreshMeetIfDown` 只在 `false` 时才重试，两边一起哑。现在失败即翻 `false` 并占住退避位。
+- **启动首轮连打三枪**：排表打一次、六秒后探针再打一次、`refreshMeetIfDown` 因为 `meetRetryAt === 0`
+  又立刻补第三次，2 分钟那档退避被整档跳过。现在排表结果直接交给 `noteNeighbors`（探针看到
+  60 分钟内的新鲜值就跳过），排表失败也占住退避位。
+- **在家/路上 `here − 1` 少报一只**：「这个数里有没有她自己」不是常量 —— `reportHere()` 只在
+  `phase === 'staying'` 时上报。现在只有「今天对同一座城成功上报过 presence」才减一。
+- **测试**：`test/social.test.mjs` 15 条（新增 4 条边界：换城、断线亮灯、重试回填、在家不减一）；
+  `test/ui-smoke.mjs` 补三档文案断言（今天来过 / 此刻有人优先 / 旧服务端无 `here` 时落回原句）。
+- **文案串台**：2.1.1 的 CHANGELOG 把 life 的用户原话贴了进来，已删。
+
+## 2.1.1 — 2026-11-20（同城那盏灯会自己翻回来；「暂时没别人」不再在有人来过时说）
+
+两条都是面板在说假话，代码里都是**判据写死了**，不是网络坏了。Mr.Q 报的原话是
+「明明能约到人却显示服务器没连上」—— 他自己已经把矛盾点指出来了：能约到人，却说没连上。
+
+- **一次失败 ≠ 一整天没连上**：`lastMeetOk` 原来只写在「当天第一次排表」和「当天那次碰面判定」上，
+  之后再没人翻它。面板同一时刻能同时写着「池子 324 只」「3 个在找伴」和「碰面服务器没连上」——
+  那两组数走的是另一个接口（`/sight/status`），一直是好的。实测能复现这个抖动：同一秒第一打
+  `0.3` 秒断在连接层，下一打 `0.9` 秒 `200`。新增 `refreshMeetIfDown(now)`：只在已判成 `false` 时重试，
+  按 **2/4/8/16/30 分钟退避**（`MEET_RETRY_MS` / `MEET_RETRY_MAX_MS`），一次成功就清零并把同城名单一起换新。
+  不退避的话池子 335 只时是 24 万次/天 —— 2026-11-11 那次额度打穿 60 倍就是这么来的。
+- **「暂时没别人」不再在有人来过时说**：`/sight` 一直回着 `here`（今天这座城来过几只，去重 uid、**含她自己**），
+  客户端一个字段都没接。实测乌鲁木齐 `list: []` 而 `here: 3` —— 那句「暂时没别人」在多数时候是假的。
+  新增 `probeNearby(now)`，与 `probeStatus` 同一个闸（60 分钟）刷一次名单和这个数字，快照加 `social.here`（已减一），
+  面板多一档文案「今天来过 {n} 只，这会儿没碰上」。旧服务端不回 `here` 时自动落回原来那句，向后兼容。
+- 两条都按「**失败也记时间**」写 —— 失败不记就是每轮 tick 重打一次，那条账已经付过一次了。
+
+## 2.1.0 — 2026-11-20（参考图：图鉴为主、默认关、只发方舟）
+
+读者问「2.0.0 是不是彻底不支持参考图」。不是不支持，是**从来没做过这层** —— 但从这一版起有了，
+而且走的是图鉴那条现成的路，不是让用户手填路径。
+
+- **参考图默认关**，开了之后才读图鉴、才把图发出去。图会离开本机、过服务商的内容审核，
+  这一步必须由人主动打开。
+- **来源以图鉴为主**：命中 `characters / outfits / scenes` 条目 → 取条目自己的 `ref-*.png`
+  （人物最多 2 张、服饰 1 张、场景 1 张）。手填 `imageRefs` 只作补充，每行一个路径。
+  理由：图鉴跟着 `libraryDir` 走，换设备还在；手填是本机绝对路径，换台电脑就断。
+- **只发火山方舟系**：`imagePreset: 'doubao'`，或域名/模型名指向 `volces.com` / `doubao-seedream`。
+  OpenAI 官方把图生图放 `/images/edits`（multipart）、硅基流动字段是 `image` 或 `input_image`
+  且看模型 —— 无条件发会把这两家打挂，所以按能力放行，其余跳过并写一行日志。
+- **压图**：PNG 缩到长边 1600（双线性，不引依赖）；JPEG 不重编码，原样发。单张 4MB、总量 12MB 封顶，
+  超了跳过并记账。base64 会膨胀 4/3，三张两兆就是十兆的请求体 —— 这才是要压的真实原因，
+  不是"会被拒"（方舟单图上限 10MB，两兆本来能过）。
+- **有参考图时不写人物描述**：外观交给图，提示词只留「画面里只有这一个人」。两套外观同时给，
+  模型会各听一半。场景/服饰仍走图鉴的 appearance 与 `activity.visualPrompt`。
+- **重拍沿用当初那份名单**：`photos.json` 里存 `refs`（文件名），不存"当前配置"。
+  否则换了图鉴再重拍，相册显示同一张、人却不是同一个。
+- **降级不阻断**：单张读不到、不是图片、太大 → 跳过；服务端拒收 `image` → 去掉重发一次并记
+  `refsDropped`；图鉴目录不存在 → 当没有参考图。**任何一条都不许让拍照失败。**
+
+## 2.0.0 — 2026-11-19（生图极简 v2 重构 + Cortico API v6 原语对齐 + 提示词与 Schema 瘦身）
+
+- **生图提示词重构（Option B）**：`minimalPrompt(scene)` 覆盖全部 6 种 `subject` 与 `onRoad`（含在途 `food`/`detail` 题材优先分支），剔除 6 类画质杀手（元指令废话、季节废话、画质自残词、高速行人、房评 `doing` 噪音、冗余长否定），保留正常酒店窗边/夜间作息句；`describe` 上限扩至 120 字；极简与详细模式均支持 `life-public.json` 暴露的 `libraryDir`（或 `<dataDir>/image-library/`）按名称/别名匹配角色、服饰与场景图鉴；
+- **Cortico API v6 对齐**：`journey_photo` 接入 `interruptible: true` 与 `AbortSignal` 取消（含 ComfyUI 下载阶段快速跳出），接入生图响应 `usage` 至 `host.reportUsage` 与 `host.modelFacts` 看图能力判断；`journey.beat`/`journey.road` 支持 `pushDeferred` + `['snapshot']` 标签且 `journey.road` 延迟渲染实时重算旅途进度；新增同步 `onHandoffEnded()`（独立 `journey.handoff` 事件，`piggyback` + `['snapshot']` 延迟重算）与 `webUi().storage`（`StoragePart[]` 四项 `clear()` 同步重置内存状态、相册索引、多目录日记与跨设备记忆）；
+- **前缀与 Schema 瘦身**：`ENV_PROMPT.md` 由 8,583 字压至 2,825 字；`describe.ts` / `describe.json` 单源同步瘦身并给快照工具打上 `snapshot` 标签。
+
 ## 1.12.18 — 2026-11-18（主谓一致：`you wants` → `you want`）
 
 读者 zzy1053 报的：1.12.14 那次批量把 `she/her` 换成 `you/your`，**只换了代词，动词没跟着变**：

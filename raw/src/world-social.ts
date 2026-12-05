@@ -11,7 +11,7 @@ import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
 } from 'cortico/core/types.ts';
 import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
-import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
+import { cityByName, cityById, cityOfSpot, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
@@ -44,10 +44,17 @@ import {
   slotOf, findNeighbors, neighborLine, knownNeighborLine, reportPresence,
   reportFootprint, reportSignpost, fetchStatus, paceGap,
   putCard, fetchCards, EMPTY_BOARD,
-  putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, explainNet,
-  sendInvite, listInvites, myTakenInvites, acceptInvite, inviteLine,
+  putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, normalizeMeetTargets, explainNet,
+  sendInvite, listInvites, myTakenInvites, ackTakenInvites, acceptInvite, inviteLine, agoText,
   type MeetOptions,
 } from './meet.ts';
+import {
+  ensureHubAuth,
+  hubPutExtProfile,
+  normalizeHubUrl,
+  normHubBaseUrl,
+  readHubAuth,
+} from './hub-client.ts';
 import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
@@ -79,7 +86,8 @@ import { UiStore, hm, remainText, type UiSnapshot, type UiTimelineItem, type UiL
 import {
   BOOT_GRACE_MS, STATUS_PROBE_MS, INVITE_NOTICE_PER_DAY,
   MISS_STOP_CHANCE, MISS_STOP_EXTRA_MIN, MISS_STOP_EXTRA_MAX,
-  PLEDGE_TRAVEL_WINDOW_MS, MEET_WAIT_WINDOW_MS, ASK_TTL_MS, ASK_COOLDOWN_MS,
+  PLEDGE_TRAVEL_WINDOW_MS, MEET_WAIT_WINDOW_MS, PLEDGE_OFFLINE_THRESHOLD_MS, ASK_TTL_MS, ASK_COOLDOWN_MS,
+  MEET_RETRY_MS, MEET_RETRY_MAX_MS,
   ENV_PROMPT_FILE, PKG_VERSION, TICK_MAX_MS, TICK_WORLD_BUDGET_MS, TICK_MIN_MS,
   HEARTBEAT_MS, SEEN_SAVE_MS, REPORT_RETRY_MS, STAY_DAYS_MIN, STAY_DAYS_MAX,
   DECIDE_HOUR, STAY_ONE_MORE, GO_HOME_CHANCE, HOME_RADIUS_KM, NOW_TAIL,
@@ -96,9 +104,13 @@ import {
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
-  pilgrimNote, beatText,
+  pilgrimNote, beatText, pledgeWaitDays,
 } from './helpers.ts';
 export * from './helpers.ts';
+
+export async function resolveMeetOpt(self: any): Promise<MeetOptions | null> {
+  return typeof self?.meetOptionsAsync === 'function' ? await self.meetOptionsAsync() : (self?.meetOptions?.() ?? null);
+}
 
 export const socialMethods: Record<string, any> = {
   /**
@@ -107,33 +119,195 @@ export const socialMethods: Record<string, any> = {
    * 一个开关管两头：填了就既上报也被看见，不填就谁也不打扰谁。
    * 只开一半（我能看别人、别人看不见我）是占便宜，不做。
    */
+  isHubMode(): boolean {
+    return Boolean(normHubBaseUrl(this.cfg.hubUrl));
+  },
+
   meetOptions(): MeetOptions | null {
-    /*
-     * `String(… ?? '')` 不是随手加的防御。
-     *
-     * 2026-11-05 长跑模拟抓到的：配置对象少一个 `meetUrl` 时，`.trim()` 直接抛，
-     * 而这一行在每个巡检里都会被调 —— 表现是**整趟旅行停摆**，日志里一秒一条
-     * 「Cannot read properties of undefined」。而用户的 config.json 是可能缺项的
-     * （老版本升级上来、手改过），缺一项不该等于扩展不能工作。
-     */
-    /*
-     * 2026-11-13：那一栏不再原样拿去拼 URL。
-     *
-     * 少一个 `https://` 时 `fetch` 抛 `Invalid URL`，原来被压成「没连上碰面服务器」，
-     * 用户和模型都只能推「地址没填对」—— 而线上服务实测是好的。
-     * 现在先归一化（补协议、清零宽、剪掉多余路径），修不了的把原因留给面板和工具回执。
-     */
-    const raw = String(this.cfg.meetUrl ?? '');
-    if (!raw.trim()) {
-      this.meetUrlError = '';
-      this.meetUrlFixed = '';
-      return null;
+    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    if (hubRaw) {
+      const hfix = normalizeHubUrl(this.cfg.hubUrl);
+      this.meetUrlError = hfix.error;
+      this.meetUrlFixed = hfix.fixed;
+      if (!hfix.base) return null;
+      if (!this.hubAuth || this.hubAuth.hubUrl !== hfix.base) {
+        const local = readHubAuth(this.opts.dataDir, hfix.base);
+        const tokenChanged = !this.hubAuthErrorToken || (local?.token ?? '') !== this.hubAuthErrorToken;
+        if (local && local.hubUrl === hfix.base && tokenChanged) {
+          this.hubAuth = local;
+          this.hubAuthError = '';
+          this.hubAuthErrorToken = '';
+        }
+      }
+      if (!this.hubAuth || this.hubAuth.hubUrl !== hfix.base) return null;
+      return {
+        url: hfix.base,
+        uid: this.hubAuth.petId,
+        pet: this.opts.botName,
+        mode: 'hub',
+        token: this.hubAuth.token,
+        petId: this.hubAuth.petId,
+      };
     }
-    const fix = normalizeMeetUrl(raw);
+
+    const fix = normalizeMeetTargets(this.cfg.meetUrl);
     this.meetUrlError = fix.error;
     this.meetUrlFixed = fix.fixed;
-    if (fix.error) return null;
-    return { url: fix.base, uid: this.meetUid(), pet: this.opts.botName };
+    if (!fix.bases.length) return null;
+    return { url: fix.bases[0], uid: this.meetUid(), pet: this.opts.botName };
+  },
+
+  async meetOptionsAsync(): Promise<MeetOptions | null> {
+    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    if (hubRaw) {
+      const hfix = normalizeHubUrl(this.cfg.hubUrl);
+      this.meetUrlError = hfix.error;
+      this.meetUrlFixed = hfix.fixed;
+      if (!hfix.base) {
+        this.hubAuth = null;
+        return null;
+      }
+      if (this.lastHubUrl && this.lastHubUrl !== hfix.base) {
+        this.hubAuth = null;
+        this.hubAuthError = '';
+        this.hubAuthErrorToken = '';
+        this.hubAuthFailedUrl = '';
+        this.hubAuthRetryAfterMs = 0;
+        this.hubAuthFailStep = 0;
+      }
+      this.lastHubUrl = hfix.base;
+      if (this.hubAuth && this.hubAuth.hubUrl === hfix.base) {
+        return {
+          url: hfix.base,
+          uid: this.hubAuth.petId,
+          pet: this.opts.botName,
+          mode: 'hub',
+          token: this.hubAuth.token,
+          petId: this.hubAuth.petId,
+        };
+      }
+      const local = readHubAuth(this.opts.dataDir, hfix.base);
+      const tokenChanged = !this.hubAuthErrorToken || (local?.token ?? '') !== this.hubAuthErrorToken;
+      if (local && local.hubUrl === hfix.base && tokenChanged) {
+        this.hubAuth = local;
+        this.hubAuthError = '';
+        this.hubAuthErrorToken = '';
+        this.hubAuthFailedUrl = '';
+        this.hubAuthRetryAfterMs = 0;
+        this.hubAuthFailStep = 0;
+        return {
+          url: hfix.base,
+          uid: local.petId,
+          pet: this.opts.botName,
+          mode: 'hub',
+          token: local.token,
+          petId: local.petId,
+        };
+      }
+      const realNowMs = this.realNow().getTime();
+      if (this.hubAuthFailedUrl === hfix.base && realNowMs < this.hubAuthRetryAfterMs) {
+        this.lastMeetOk = false;
+        return null;
+      }
+      if (!this.hubAuthInFlight || this.hubAuthInFlight.hubUrl !== hfix.base) {
+        const targetBase = hfix.base;
+        const promise = (async () => {
+          try {
+            const res = await ensureHubAuth({
+              hubUrl: targetBase,
+              dataDir: this.opts.dataDir,
+              displayName: this.opts.botName || '大肥鱼',
+            });
+            if (res.ok && res.auth) {
+              this.hubAuth = res.auth;
+              this.hubAuthError = '';
+              this.hubAuthErrorToken = '';
+              this.hubAuthFailedUrl = '';
+              this.hubAuthRetryAfterMs = 0;
+              this.hubAuthFailStep = 0;
+              return res.auth;
+            }
+            this.hubAuthError = res.reason || 'Hub 身份认证失败';
+            this.hubAuthFailedUrl = targetBase;
+            this.lastMeetOk = false;
+            const errNowMs = this.realNow().getTime();
+            if (res.code === 'LEGACY_UID_CLAIMED') {
+              this.hubAuthRetryAfterMs = errNowMs + 15 * 60_000;
+            } else {
+              const wait = Math.min(30 * 60_000, 60_000 * 2 ** (this.hubAuthFailStep || 0));
+              this.hubAuthFailStep = Math.min((this.hubAuthFailStep || 0) + 1, 6);
+              this.hubAuthRetryAfterMs = errNowMs + wait;
+            }
+            return null;
+          } finally {
+            if (this.hubAuthInFlight?.promise === promise) {
+              this.hubAuthInFlight = null;
+            }
+          }
+        })();
+        this.hubAuthInFlight = { hubUrl: targetBase, promise };
+      }
+      const authed = await this.hubAuthInFlight.promise;
+      if (authed) {
+        return {
+          url: hfix.base,
+          uid: authed.petId,
+          pet: this.opts.botName,
+          mode: 'hub',
+          token: authed.token,
+          petId: authed.petId,
+        };
+      }
+      return null;
+    }
+
+    this.hubAuth = null;
+    this.hubAuthError = '';
+    this.hubAuthFailedUrl = '';
+    this.hubAuthRetryAfterMs = 0;
+    this.hubAuthFailStep = 0;
+    return this.meetOptions();
+  },
+
+  async syncHubJourneyProfile(force = false): Promise<void> {
+    if (!this.isHubMode()) return;
+    const here = this.cityOrNull(this.st.hereId);
+    const home = this.resolveHome().city;
+    const key = `${this.st.phase}:${this.st.hereId}:${this.cfg.withUser ? 1 : 0}:${this.st.pledge?.cityId ?? ''}`;
+    const real = this.realNow().getTime();
+    if (!force && key === this.lastHubExtKey && real - this.lastHubExtSyncAt < 15 * 60_000) {
+      return;
+    }
+    this.lastHubExtSyncAt = real;
+    this.lastHubExtKey = key;
+    const meet = await resolveMeetOpt(this);
+    if (!meet || meet.mode !== 'hub' || !meet.token) return;
+    const destName = this.st.leg ? this.cityName(this.st.leg.toId) : '';
+    const summaryText = this.st.phase === 'traveling' && destName
+      ? `正在前往${destName}（从${here?.name ?? home.name}出发）`
+      : this.st.phase === 'staying'
+        ? `停留在${here?.name ?? this.st.hereId}过日子`
+        : `在出发地${home.name}休整`;
+    await hubPutExtProfile(meet.url, meet.token, {
+      schemaVer: 1,
+      summaryText,
+      payload: {
+        phase: this.st.phase,
+        cityId: this.st.hereId,
+        cityName: here?.name ?? this.st.hereId,
+        homeId: home.id,
+        homeName: home.name,
+        withUser: Boolean(this.cfg.withUser),
+        everVisitedCount: this.st.everVisited.length,
+        pledgeCityId: this.st.pledge?.cityId ?? null,
+      },
+    }).catch(() => {});
+  },
+
+  meetUsable(): boolean {
+    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    if (hubRaw) return Boolean(normHubBaseUrl(hubRaw));
+    return normalizeMeetTargets(this.cfg.meetUrl).bases.length > 0;
   },
 
 
@@ -150,13 +324,14 @@ export const socialMethods: Record<string, any> = {
    * 这条链路以前静默到「面板上名字还是旧的」都没人知道是上报没发出去。
    */
   async reportHere(): Promise<void> {
-    const meet = this.meetOptions();
+    const meet = this.meetOptions() ?? (await resolveMeetOpt(this));
     if (!meet) return;
     const c = this.cityOrNull(this.st.hereId);
     if (!c || this.st.phase !== 'staying') return;
     const m = localMoment(this.worldNow(), c.tz);
     const doing = this.plan?.beats.find((b) => b.kind === 'activity')?.what ?? '';
-    const ok = await reportPresence(meet, c.id, m.dateKey, slotOf(m.hour), doing);
+    const r = await reportPresence(meet, c.id, m.dateKey, slotOf(m.hour), doing);
+    const ok = r.ok;
     if (ok) {
       /*
        * 恢复要留一句 info。上一版失败只写 warn、成功什么都不写，
@@ -166,21 +341,32 @@ export const socialMethods: Record<string, any> = {
         this.log?.info(`位置上报恢复（之前连续失败 ${this.reportFails} 次）`);
       }
       this.reportFails = 0;
+      this.reportWhy = '';
+      /*
+       * 记一笔「今天这座城市我报过到」。
+       *
+       * 服务端 `/sight` 的 `here` 是 `COUNT(DISTINCT uid) WHERE city=? AND at>=今天0点`，
+       * **没有 exclude** —— 报过就含她自己，没报过就不含。面板要显示「别人」时
+       * 只有前者该减一。在家和在路上这里一条都不发，那种时候减一就是少报一只。
+       */
+      this.presenceReported = { cityId: c.id, day: m.dateKey };
       if (this.reportRetryTimer) {
         clearTimeout(this.reportRetryTimer);
         this.reportRetryTimer = null;
       }
+      if (meet.mode === 'hub') void this.syncHubJourneyProfile();
       return;
     }
 
     this.reportFails += 1;
+    this.reportWhy = r.why;
     /*
      * 不刷屏：第一次必报，之后每 10 次报一条。
      * 服务端挂一整天的话，日志里应该是十行左右，不是两千行。
      */
     if (this.reportFails === 1 || this.reportFails % 10 === 0) {
       this.log?.warn(
-        `位置没报上去（碰面服务器没回 200，已连续 ${this.reportFails} 次）`
+        `位置没报上去（${this.reportWhy}；已连续 ${this.reportFails} 次）`
         + '—— 面板上会一直是旧数据，正在自动重试',
       );
     }
@@ -268,8 +454,12 @@ export const socialMethods: Record<string, any> = {
    * 服务端一支鱼一城一天只收一条（重留覆盖旧的），带链接的会被直接拒掉。
    */
   async signpost(text: string, cityArg: string): Promise<string> {
-    const meet = this.meetOptions();
-    if (!meet || !meet.url) return '（没配碰面服务器，路标留不下来。）';
+    const meet = await resolveMeetOpt(this);
+    if (!meet || !meet.url) {
+      return this.hubAuthError
+        ? `（${this.hubAuthError}）`
+        : '（没配碰面服务器或 Hub 地址，路标留不下来。）';
+    }
     const body = text.trim().slice(0, 40);
     if (!body) return '（要留的那句话是空的。）';
 
@@ -282,6 +472,7 @@ export const socialMethods: Record<string, any> = {
 
     const ok = await reportSignpost(meet, cityId, body);
     if (!ok) return '（路标没留成，服务端没接。）';
+    this.queueLifeEffect?.('在路边留了路标', { vitalsDelta: { social: 4 } });
     return `在${named?.name ?? this.cityName(cityId)}的路边留了一句话，以后来这儿的人能看见。`;
   },
 
@@ -330,10 +521,12 @@ export const socialMethods: Record<string, any> = {
     p: {
       cityId: string; days: number; withPet: string;
       withPets?: readonly string[]; arrivedAt: string | null;
-      meetCityId?: string; meetArrivedAt?: string | null;
+      meetCityId?: string; meetArrivedAt?: string | null; pausedWaitMs?: number;
+      meetSeenAt?: string | null;
     } | null,
     hereId: string,
     stayDays: number,
+    now?: Date,
   ): string {
     if (!p) return '';
     /*
@@ -344,10 +537,15 @@ export const socialMethods: Record<string, any> = {
      * 这是这个系统里最常见的一类缺陷：状态在，但她看不见。
      */
     if (p.meetCityId && !p.arrivedAt && p.meetArrivedAt && p.meetCityId === hereId) {
-      const met = Math.max(0, stayDays);
+      const want = new Set(namesIn(p).map((x) => x.trim()));
+      const seenInPlan = (this.plan?.neighbors ?? []).some((n: { pet: string }) => want.has(n.pet.trim()));
+      if (p.meetSeenAt || seenInPlan) {
+        return `在这儿等到了${this.whoOfPledge(p)}的消息（最近在这座城落过脚），准备一起去${this.cityName(p.cityId)}，在那儿待 ${p.days} 天。`;
+      }
+      const met = now ? pledgeWaitDays(now, p) : Math.max(0, stayDays);
       return `在这儿不是玩：跟${this.whoOfPledge(p)}约在${this.cityName(p.meetCityId)}碰头，`
-        + `你${met > 0 ? `已经等了 ${met} 天，` : ''}人还没露面。`
-        + `等见了面再一起去${this.cityName(p.cityId)}，在那儿待 ${p.days} 天。`
+        + `${met > 0 ? `你已经等了 ${met} 天，` : '你已经到了，'}暂时还没见着人。`
+        + `等见着了再一起去${this.cityName(p.cityId)}，在那儿待 ${p.days} 天。`
         + '等着的时候也可以在城里转转，但别走远 —— 人家随时会到。';
     }
     if (!p.arrivedAt || p.cityId !== hereId) return '';
@@ -470,12 +668,20 @@ export const socialMethods: Record<string, any> = {
    * 而这里根本不看 `list`）。
    */
   async probeStatus(now: Date): Promise<void> {
-    const meet = this.meetOptions();
-    if (!meet) return;
+    if (!this.meetUsable()) return;
     const real = this.realNow().getTime();
     if (this.poolProbe && real - this.poolProbe.at < STATUS_PROBE_MS) return;
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return;
+    const meet = await resolveMeetOpt(this);
+    if (!meet) {
+      this.poolProbe = {
+        at: real,
+        value: this.poolProbe?.value ?? 0,
+        taken: this.poolProbe?.taken ?? 0,
+      };
+      return;
+    }
     try {
       // 一个请求拿两样：池子总数 + 谁在找伴。见 `meet.ts` 的 `fetchStatus`。
       const r = await fetchStatus(meet, here.id);
@@ -512,6 +718,170 @@ export const socialMethods: Record<string, any> = {
   },
 
 
+  /**
+   * 同城那条线判成「没连上」之后，自己再试一次。
+   *
+   * ## 这条是为什么（2026-11-20 Mr.Q 报的）
+   *
+   * 面板上用两个数字说同一件事：上面「池子今天一共 324 只」「3 个在找伴」，
+   * 下面「同城 · 碰面服务器没连上」。他看到的处境是**能约到人，却说没连上**。
+   *
+   * 两个数字走的不是同一条路：
+   * - 池子 / 邀约 → `/sight/status`，`probeStatus` 每 60 分钟问一次，**一直是好的**；
+   * - 同城有谁 → `/sight`，只在「当天第一次排表」和「当天那次碰面判定」问，
+   *   一天一两次。`lastMeetOk` 就写在那两次上，**之后再没人翻它**。
+   *
+   * 所以排表那一刻抖一下（实测能复现：同一秒第一打 0.3 秒断在连接层，
+   * 下一打 0.9 秒 200），那一行就会顶着「没连上」一直到隔天 —— 中间池子还在涨、
+   * 邀约还在进。**「一次失败」被当成了「一整天都失败」，这是判据不是网络。**
+   *
+   * ## 分寸
+   *
+   * 只在已经判成 `false` 时才打，且按 2 / 4 / 8 / 16 / 30 分钟退避（`MEET_RETRY_MS` × `meetRetryStep`）：
+   * 正常情况一次都不多发，不给 10 万/天那个额度添麻烦；掉线时第一分钟内就自己翻回来，
+   * 真是服务器挂了也不会变成每 2 分钟一次。
+   * 成功之后顺手把同城名单换成本次查到的 —— 面板那个数字和这一行是同一件事，
+   * 只翻灯不换数字，等于让她嘴上说通了、名单还是昨天那份。
+   */
+  async refreshMeetIfDown(now: Date): Promise<void> {
+    if (this.lastMeetOk !== false) {
+      /* 已经好了（排表或判定那边翻了回来），退避清零，下次掉线还从 2 分钟起。 */
+      this.meetRetryStep = 0;
+      return;
+    }
+    if (!this.meetUsable()) return;
+    const real = this.realNow().getTime();
+    const wait = Math.min(MEET_RETRY_MAX_MS, MEET_RETRY_MS * 2 ** this.meetRetryStep);
+    if (real - this.meetRetryAt < wait) return;
+    this.meetRetryAt = real;
+    this.meetRetryStep = Math.min(this.meetRetryStep + 1, 8);
+    const meet = await resolveMeetOpt(this);
+    if (!meet) return;
+    const here = this.cityOrNull(this.st.hereId);
+    if (!here) return;
+    const slot = slotOf(localMoment(now, here.tz).hour);
+    const b = await findNeighbors(meet, here.id, slot).catch(() => null);
+    if (!b?.ok) return;
+    /*
+     * 成功之后**连 `nearbyProbe` 一起补**（2026-11-20 回补）。
+     *
+     * 只改 `plan.neighbors` 的话，探针那头前几分钟刚把 `nearbyProbe` 锁成 `here: 0`
+     * （失败也占住那一小时），面板上的「今天来过几只」还要再等近一小时 ——
+     * 灯绿了、数字还是错的，等于只修了一半。
+     */
+    this.noteNeighbors(here.id, localMoment(now, here.tz).dateKey, b, real);
+  },
+
+
+  /**
+   * 把一次 `/sight` 的结果记进 `nearbyProbe`，顺手刷同城名单。
+   *
+   * ## 为什么要有这一个出口
+   *
+   * 打 `/sight` 的地方有三个：排表（`rebuildPlan`）、掉线重试（`refreshMeetIfDown`）、
+   * 每小时探针（`probeNearby`）。第一版让它们各写各的，于是长出了两种「同一个数两个来源」
+   * 的坑：重试成功了但 `nearbyProbe` 没跟着写（面板上的 `here` 继续锁 0 近一小时）；
+   * 排表那次的值压根没进 `nearbyProbe`，六秒后探针又打了一遍。
+   *
+   * **一次成功只在这里落地一次。** 失败那条路不走这里（失败不改数据，只记退避）。
+   */
+  noteNeighbors(
+    cityId: string,
+    day: string,
+    board: { list: readonly { pet: string; doing: string }[]; here: number },
+    real: number,
+  ): void {
+    this.nearbyProbe = { at: real, here: board.here, n: board.list.length, cityId, day };
+    this.lastMeetOk = true;
+    this.meetRetryStep = 0;
+    if (this.plan) this.plan = { ...this.plan, neighbors: [...board.list] };
+    /*
+     * 排表或每小时探针在见面城同城名单里直接撞见约定同伴时，当场记下 `meetSeenAt` ——
+     * 否则半夜 00:00 看见过人、等到早 8 点对方客户端关机超过 2h 就会错失碰头。
+     */
+    const now = this.worldNow();
+    const p = this.activePledge(now);
+    if (p && p.meetCityId && !p.arrivedAt && p.meetArrivedAt && p.meetCityId === cityId && !p.meetSeenAt) {
+      const want = new Set(namesIn(p).map((x) => x.trim()));
+      if (board.list.some((x) => want.has(x.pet.trim()))) {
+        this.st = { ...this.st, pledge: { ...p, meetSeenAt: now.toISOString() } };
+        this.persist();
+        this.log?.info(`在${this.cityName(cityId)}的同城名单里看见${this.whoOfPledge(p)}了，准备一起动身。`);
+        this.reopenTodayDecision?.(now);
+      }
+    }
+  },
+
+
+  /**
+   * 每小时问一次「这座城今天来过几只、这会儿有谁」（2026-11-20）。
+   *
+   * ## 补的是什么
+   *
+   * 面板「同城」那一格原来只读 `plan.neighbors` —— **当天第一次排表**那一刻的名单。
+   * 服务端那边 `LIMIT 3`、只给最近 2 小时（`RECENT_NEIGHBOR_MS`）、只给当前 `slot`，
+   * 于是常见处境是：她早上 6 点排表时这城没人 → 面板一整天写「这段时间没别人」，
+   * 而那城今天其实来过三只 —— `/sight` 一直回着 `here: 3`，**客户端一个字段都没接**。
+   *
+   * 实测（2026-11-20）：乌鲁木齐 `list: []` 而 `here: 3`。所以「暂时没别人」在多数时候是假的。
+   *
+   * `here` 不回答「此刻有谁」，但能回答「是不是真没人」。这两句在界面上长得一模一样，
+   * 用户没法分辨 —— 而分辨的成本只要接过一个字段。
+   *
+   * ## 频率与失效（`cityId` + `day` 是必需参数，不是装饰）
+   *
+   * 冷却 60 分钟（`STATUS_PROBE_MS`）。335 只鱼合计约 8 千次/天，占免费额度 8%。
+   *
+   * 但**冷却不能只看时间**：换了城或跨了天，这个数就不再回答「这座城今天来过几只」。
+   * 只判时间的话，60 分钟内从成都到拉萨，面板会拿成都的 `here: 12` 显示在拉萨 ——
+   * 实测就是这个结果。一个错得理直气壮的数字，比没有数字糟得多。
+   *
+   * **失败也记时间** —— 2026-11-11 那次额度打穿 60 倍，根因就是失败那条路没记时间。
+   * 失败同时要把 `lastMeetOk` 翻成 `false`：不翻的话断了线面板还不亮灯，
+   * 而 `refreshMeetIfDown` 又只在 `false` 时才重试 —— 两边一起哑。
+   */
+  async probeNearby(now: Date): Promise<void> {
+    if (!this.meetUsable()) return;
+    const city = this.cityOrNull(this.st.hereId);
+    if (!city) return;
+    const realDate = this.realNow();
+    const real = realDate.getTime();
+    const moment = localMoment(now, city.tz);
+    const day = moment.dateKey;
+    const same = this.nearbyProbe?.cityId === city.id && this.nearbyProbe?.day === day;
+    if (same && real - (this.nearbyProbe?.at ?? 0) < STATUS_PROBE_MS) return;
+    /*
+     * 先记账再发请求：失败也占住这一小时。**换城/跨天时把旧值清掉** ——
+     * 留着就是拿上一座城的数往这一座城的面板上写。
+     */
+    this.nearbyProbe = {
+      at: real, cityId: city.id, day,
+      here: same ? (this.nearbyProbe?.here ?? 0) : 0,
+      n: same ? (this.nearbyProbe?.n ?? 0) : 0,
+    };
+    const meet = await resolveMeetOpt(this);
+    if (!meet) {
+      this.lastMeetOk = false;
+      this.meetRetryAt = real;
+      return;
+    }
+    const b = await findNeighbors(meet, city.id, slotOf(moment.hour)).catch(() => null);
+    if (!b?.ok) {
+      /*
+       * 断线要亮灯，并且占住退避位（2026-11-20 回补）。
+       *
+       * **这里不推进 `meetRetryStep`**：探针是每小时的主动巡检，它失败只说明「线断了」，
+       * 该由 `refreshMeetIfDown` 从第一档（2 分钟）开始自愈。在这里 +1 会让首次重试
+       * 直接跳到 4 分钟档 —— 用户那边就是「断了一直不回来」。
+       */
+      this.lastMeetOk = false;
+      this.meetRetryAt = real;
+      return;
+    }
+    this.noteNeighbors(city.id, day, b, real);
+  },
+
+
   async claimTakenInvite(meet: MeetOptions, now: Date): Promise<void> {
     /*
      * **回程途中不再认领新的约定**（2026-11-06 长跑抓到的）。
@@ -545,10 +915,33 @@ export const socialMethods: Record<string, any> = {
      * 而且把 pledge 一直占着。2026-11-06 的 144 天跑抓到了这个循环。
      */
     const seen = new Set(this.st.claimedInvites ?? []);
+    const staleSeen = r.list.filter((x) => seen.has(x.id));
+    if (staleSeen.length) {
+      const stalePairs = staleSeen.filter((x) => x.petId).map((x) => ({ inviteId: x.id, memberPetId: x.petId! }));
+      const staleIds = [...new Set(staleSeen.filter((x) => !x.petId).map((x) => x.id))];
+      // 补发确认，避免曾本地记入 seen 但未成功 ack 的旧约一直占着 20 条上限；若有新成员加入同约一并补录
+      for (const item of staleSeen) {
+        const who = String(item.pet ?? '').trim();
+        if (!who || who === '一只鱼') continue;
+        const entry = this.partyLog.list().find((pt) => pt.id === item.id);
+        if (entry && !entry.pets.includes(who)) {
+          this.rememberPet(who, 6);
+          this.partyLog.add({
+            id: item.id,
+            pets: [...entry.pets, who],
+            days: entry.days,
+            at: now.toISOString(),
+            city: entry.city,
+          });
+        }
+      }
+      void ackTakenInvites(meet, staleIds, stalePairs);
+    }
     const fresh = r.list.filter((x) => !seen.has(x.id));
     if (!fresh.length) return;
     const one = fresh[0];
     const same = r.list.filter((x) => x.id === one.id);
+    const ackPairs = same.filter((x) => x.petId).map((x) => ({ inviteId: one.id, memberPetId: x.petId! }));
     /*
      * 接单人的**全量**名单，和给句子用的名单分开（2026-11-11）。
      *
@@ -613,6 +1006,16 @@ export const socialMethods: Record<string, any> = {
       city: dest.name,
     });
     this.persist();
+    void ackTakenInvites(meet, ackPairs.length ? [] : [one.id], ackPairs);
+    this.queueLifeEffect?.('有人接了同行邀约', { vitalsDelta: { social: 12, fun: 6 } });
+    /*
+     * 有人接了话 —— 今天这一拍重开（2026-11-20，见 `reopenTodayDecision`）。
+     *
+     * 原来认领完就没了下文：`pledge` 写进了状态，但「今天走不走」早上八点已经
+     * 判过并且记进 `decidedOn`，于是她照原计划逛完一整天，明天早上才动身 ——
+     * 而那条事件的语气是「这就得往那儿走」。说了不走，比不说更难受。
+     */
+    const reopen = this.reopenTodayDecision(now);
     await this.push(
       'journey.invite',
       `invite-taken-${one.id}`,
@@ -626,6 +1029,12 @@ export const socialMethods: Record<string, any> = {
         : (here && here.id === dest.id
           ? `\n本来就在${dest.name}，这几天就按这个过。`
           : `\n也得真的往${dest.name}走 —— 路上该多久是多久，不是明天就到。`))
+      + (reopen === 'reopened'
+        // 重开了决策 ≠ 一定走得了（买不起票、路不通都可能拦下）。所以只说「这就安排」，不替她说「已经上路」。
+        ? `\n（今天剩下的行程会放下 —— 她这就收拾东西去赶车/赶飞机。）`
+        : reopen === 'at-hour'
+          ? `\n（今天的决策点还没到 —— 到点会重新判一次，多半直接动身。）`
+          : '')
       + `\n（那边也是这么走的：${useMeet ? `先在${useMeet.name}碰头，` : ''}到了各待 ${one.days} 天，谁先到谁等。）`,
       'flush',
     );
@@ -655,11 +1064,21 @@ export const socialMethods: Record<string, any> = {
      * 于是缺的那一级就是 A，而 B 一直是 `to`。
      */
     meetName?: string,
+    /**
+     * 打算怎么去（2026-11-25）。空 = 没挑。
+     *
+     * 只从面板那条路传进来 —— `journey_invite` 工具没有这一格，她自己在
+     * 文字里说「坐火车去」就够了。存在服务器上是为了**对方能看见**：
+     * 「怎么去」进正文的话，接的人读到的就分不清哪句是正文、哪句是方式。
+     */
+    mode?: string,
   ): Promise<{ text: string; isError?: boolean }> {
-    const meet = this.meetOptions();
+    const meet = await resolveMeetOpt(this);
     if (!meet) {
       return {
-        text: '碰面服务器没配，发不出去。跟他说一声就行，别自己圆一个「有人回了」。',
+        text: this.hubAuthError
+          ? `没发出去：${this.hubAuthError}`
+          : '碰面服务器没配，发不出去。跟他说一声就行，别自己圆一个「有人回了」。',
         isError: true,
       };
     }
@@ -678,8 +1097,22 @@ export const socialMethods: Record<string, any> = {
       };
     }
     const here = this.cityOrNull(this.st.hereId);
-    const c = cityByName(toName.trim());
+    let c = cityByName(toName.trim());
     if (!here) return { text: '连自己在哪都不知道，先不发。', isError: true };
+    /*
+     * **景点名当目的地**（2026-11-25，和 `journey_go_to` 同一条路）：
+     * 「约人去涠洲岛」里的涠洲岛是北海的一个地方，不是一座城。
+     * 改约那座城，并在回执里说清 —— 直接判「不存在」只会让他在
+     * 「涠洲岛明明存在」和「插件说没有」之间反复。
+     */
+    let spotAlias = '';
+    if (!c) {
+      const owner = cityOfSpot(toName.trim());
+      if (owner) {
+        c = owner;
+        spotAlias = toName.trim();
+      }
+    }
     if (!c) {
       return {
         text: `内置城市表里没有「${toName.trim()}」。换个说法，或者挑个近一点的大城市 —— 邀一个不存在的地方没意义。`,
@@ -718,8 +1151,38 @@ export const socialMethods: Record<string, any> = {
     }
     /* 见面城和目的地相同时没有「见面」这一级，按老口径发。 */
     if (meetCity && meetCity.id === c.id) meetCity = null;
+    const fromStop = meetCity ?? here;
+    if (!canTravel(fromStop, c)) {
+      return {
+        text: `${meetCity ? `从见面的${meetCity.name}` : `从${here.name}这儿`}没路去${c.name}（隔着海，或者那边没有机场）—— 先别约人，约了也走不成。`,
+        isError: true,
+      };
+    }
 
     const d = Math.min(14, Math.max(1, Math.round(Number(days) || 2)));
+    /*
+     * **自己撑不住的约不要发**（2026-11-21，和 `takeInvite` 同一条判据）。
+     *
+     * 发出去之后别人接了，这趟就变成「她已经答应过的事」—— 到那天发现钱不够，
+     * 只能再去取消，那边的人白等一场。**入口拦一次，比事后取消两次便宜。**
+     */
+    const legs = meetCity
+      ? [
+          { from: here, to: meetCity, km: Math.round(distanceKm(here, meetCity)), crossBorder: here.country !== meetCity.country },
+          { from: meetCity, to: c, km: Math.round(distanceKm(meetCity, c)), crossBorder: meetCity.country !== c.country },
+        ]
+      : [{ from: here, to: c, km: Math.round(distanceKm(here, c)), crossBorder: here.country !== c.country }];
+    const trip = this.pledgeAffordable(legs, d, c);
+    if (!trip.ok) {
+      return {
+        text: `这趟她自己算下来撑不住：票 ${trip.fare} + ${trip.days} 天住吃`
+          + `（一张床最低 ${trip.bed}、一天饭钱 ${trip.meals}）≈ ${trip.need}，`
+          + `手上能动用的只有 ${trip.left}。`
+          + '先别约人 —— 发出去别人接了，到那天她只能取消，那边白等一场。'
+          + '换个近点的地方、少待几天，或者先把花销关掉。',
+        isError: true,
+      };
+    }
     const r = await sendInvite(meet, {
       from: here.id,
       to: c.id,
@@ -728,6 +1191,7 @@ export const socialMethods: Record<string, any> = {
       ...(meetCity ? { meetCity: meetCity.id } : {}),
       // 自己的流速要带上 —— 对方接之前得知道两边对不对得上日子。
       pace: this.speedNow(),
+      ...(mode ? { mode } : {}),
     });
     if (!r.ok) {
       /*
@@ -740,6 +1204,7 @@ export const socialMethods: Record<string, any> = {
       };
     }
     this.log?.info(`发了条邀约：${here.name} → ${c.name}，${d} 天。`);
+    this.queueLifeEffect?.('发了找伴邀约', { vitalsDelta: { social: 5 } });
     /*
      * 回执里那句「不保证有人接」必须写。
      *
@@ -747,18 +1212,24 @@ export const socialMethods: Record<string, any> = {
      * 明天就会问「小满怎么还没来」。这不是她记错，是没人告诉过她这件事没有回音。
      */
     return {
-      text: `发出去了：${meetCity ? `先在${meetCity.name}见面，再` : ''}${here.name} → ${c.name}，`
+      text: (spotAlias ? `「${spotAlias}」在${c.name}，所以约的是${c.name} —— 到了各自再安排去那儿。\n` : '')
+        + `发出去了：${meetCity ? `先在${meetCity.name}见面，再` : ''}${here.name} → ${c.name}，`
         + `在那儿一起待 ${d} 天${note ? `，留了一句「${note}」` : ''}。`
-        + '谁能看见全看那会儿谁也在这一带 —— 没有人接是常事，那条 24 小时后自己过期，不会有回音。'
+        + '谁能看见是**全服**的鱼 —— 不只同一座城，路过哪儿都能看见；没有人接是常事，那条 24 小时后自己过期，不会有回音。'
         + '别把它当成约好了，该怎么走还怎么走。',
     };
   },
 
 
-  /** 看看同城有谁在找伴。不改任何状态。 */
+  /** 看看谁在找伴。**全服的邀约都看得见**（2026-11-25 起），不改任何状态。 */
   async listNearbyInvites(): Promise<{ text: string; isError?: boolean }> {
-    const meet = this.meetOptions();
-    if (!meet) return { text: '碰面服务器没配，看不到有没有人找伴。', isError: true };
+    const meet = await resolveMeetOpt(this);
+    if (!meet) {
+      return {
+        text: this.hubAuthError ? `看不到：${this.hubAuthError}` : '碰面服务器没配，看不到有没有人找伴。',
+        isError: true,
+      };
+    }
     /*
      * **在家也能看。**
      *
@@ -768,7 +1239,7 @@ export const socialMethods: Record<string, any> = {
      * 现在在家也能看见，接不接另说（看下一段）。
      */
     if (this.st.phase === 'traveling') {
-      return { text: '她在路上，还没落地，看不到这一带谁在找伴。到了再说。', isError: true };
+      return { text: '她在路上，还没落地，这会儿看不了谁在找伴。到了再说。', isError: true };
     }
     const atHome = this.st.phase === 'home';
     const here = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
@@ -793,14 +1264,18 @@ export const socialMethods: Record<string, any> = {
     if (!takeable.length) {
       return {
         text: atHome
-          ? `${here.name}这一带这会儿没有能接的邀约。自己走就行，这很正常。`
+          ? `这会儿全服没有能接的邀约。自己走就行，这很正常。`
           : `${here.name}这会儿没有能接的邀约。自己走就行，这很正常。`,
       };
     }
 
+    /*
+     * 全服可见（2026-11-25）之后，列表必须写清「对方从哪座城发的」——
+     * 不然她看不见「要先去哪儿」，会以为目的地就在旁边。
+     */
     const head = atHome
-      ? `她还在${here.name}，先看看这一带谁在找伴：\n`
-      : `${here.name}这会儿有人发了话：\n`;
+      ? `她还在${here.name}，先看看谁在找伴（全服）：\n`
+      : `${here.name}这会儿有人发了话（全服）：\n`;
     /*
      * 开了「出门等点头」时，接之前得先问他一句 —— 这句话得留在回执里。
      * 不写的话，模型会以为「接了 = 走定了」，而实际上面板上多了一张待批的卡片。
@@ -814,11 +1289,241 @@ export const socialMethods: Record<string, any> = {
       text: head
         + takeable.map((x) => {
           const dest = cityById(x.to);
+          const from = x.fromCity ? cityById(x.fromCity) : null;
+          const where = from && x.meetCity
+            ? `先在${cityById(x.meetCity)?.name ?? x.meetCity}碰头`
+            : (from ? `从${from.name}出发` : '');
+          /*
+           * 「多久之前发的」必须写：邀约只挂 24 小时，
+           * 「刚发的」可以从容收拾，「23 小时前的」得现在就动身。
+           * 用真实时间算（`realNow`），世界时钟是乘过流速的。
+           */
+          const age = x.postedAt ? agoText(x.postedAt, this.realNow()) : '';
           return `- ${this.nameOf(x.pet)} 想去${dest?.name ?? x.to}，待 ${x.days} 天`
+            + (where ? `，${where}` : '')
+            + (x.mode ? `，坐${x.mode}` : '')
+            + (age ? `，${age}发的` : '')
             + (x.note ? `（「${x.note}」）` : '')
             + `　id=${x.id}`;
         }).join('\n')
         + tail,
+    };
+  },
+
+
+  /* ---------------- 面板：发起邀约与公告栏（2026-11-25） ---------------- */
+
+  /**
+   * 面板填表时用：这一段路能不能走、两段各有哪些交通方式。
+   *
+   * **只算不发。** `inviteSomeone` 那一套（可达 / 撑得住 / 流速 / 一天几条）在按发布时
+   * 再完整跑一遍 —— 这里只回答「填表时就得知道」的那几个事实，免得用户填完才被拒。
+   *
+   * 「怎么去」在协议里没有这一格（`Invite` 只有 to / days / note / meetCity / pace），
+   * 所以这里列出来的方式是**给她自己挑**的：挑完写进正文前缀，对方看得见，票各买各的。
+   */
+  invitePlan(toNameRaw: string, meetNameRaw: string): {
+    here: { id: string; name: string };
+    meet: { id: string; name: string } | null;
+    dest: { id: string; name: string } | null;
+    nameProblem: string;
+    meetProblem: string;
+    meetReady: boolean;
+    legs: Array<{ label: string; km: number; modes: string[] }>;
+    ok: boolean;
+    reason: string;
+    /** 他填的是某个景点名（「涠洲岛」）时，这里放原始输入、`dest` 放它所属的城。空 = 没这回事。 */
+    spotOf: string;
+  } {
+    const here = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    const toName = String(toNameRaw ?? '').trim();
+    const meetName = String(meetNameRaw ?? '').trim();
+    /*
+     * 景点名当目的地（2026-11-25）：填「涠洲岛」按北海算 ——
+     * 面板和 `journey_go_to` 必须是同一个口径，否则他在面板上填得进去、
+     * 发布时又被拒，比一开始就说不行更糟。
+     */
+    const direct = toName ? cityByName(toName) : null;
+    const spotOwner = !direct && toName ? cityOfSpot(toName) : null;
+    const dest = direct ?? spotOwner;
+    const spotOf = spotOwner ? toName : '';
+    /*
+     * 空 = 就在她脚下这座城碰头（老口径）。填了别的城才算多一级；
+     * 填的正好是目的地就等于没有这一级 —— 和 `sendInvite` 里那条判定一致。
+     */
+    const meetWant = meetName ? cityByName(meetName) : here;
+    const meetCity = meetWant && dest && meetWant.id === dest.id ? here : meetWant;
+    const meetReady = this.meetUsable() && (this.isHubMode() ? !this.hubAuthError : Boolean(this.meetOptions()));
+
+    const legs: Array<{ label: string; km: number; modes: string[] }> = [];
+    if (dest) {
+      const first = meetCity ?? here;
+      /*
+       * 碰头城就是她脚下这座 → 没有「去碰头」那一段，只列真正要走的那一程。
+       * 零公里也塞一条进去的话，面板上会出现「成都 → 成都 0 公里 步行」这种废话。
+       */
+      if (first.id !== here.id) {
+        const km1 = Math.round(distanceKm(here, first));
+        legs.push({
+          label: `${here.name} → ${first.name} 碰头`,
+          km: km1,
+          modes: usableModesFor(here, first, km1).map((m) => m.name),
+        });
+      }
+      if (first.id !== dest.id) {
+        const km2 = Math.round(distanceKm(first, dest));
+        legs.push({
+          label: `${first.name} → ${dest.name}`,
+          km: km2,
+          modes: usableModesFor(first, dest, km2).map((m) => m.name),
+        });
+      }
+    }
+
+    const sameHere = Boolean(dest) && dest!.id === here.id;
+    const isHome = Boolean(dest) && dest!.id === this.resolveHome().city.id;
+    const nameProblem = !toName
+      ? ''
+      : (dest ? '' : `内置城市表里没有「${toName}」—— 换个大一点的城市名`);
+    const meetProblem = !meetReady
+      ? (this.hubAuthError
+        ? this.hubAuthError
+        : (this.meetUrlError
+          ? `碰面服务器那一栏读不成网址：${this.meetUrlError}`
+          : '还没配碰面服务器或 Hub 总服 —— 邀约存在服务器上，本机发不出去'))
+      : (meetName && !meetWant ? `城市表里没有「${meetName}」` : '');
+    const whereProblem = sameHere
+      ? `她现在就在${here.name}，不用约人去那儿`
+      : (isHome ? `${dest!.name}是她家 —— 回家不走邀约这条路` : '');
+    const dead = legs.find((l) => !l.modes.length);
+    const reason = nameProblem || meetProblem || whereProblem || (dead ? `${dead.label}没有能走的交通方式` : '');
+    return {
+      here: { id: here.id, name: here.name },
+      meet: meetCity && dest && meetCity.id !== dest.id && meetCity.id !== here.id
+        ? { id: meetCity.id, name: meetCity.name }
+        : null,
+      dest: dest ? { id: dest.id, name: dest.name } : null,
+      nameProblem,
+      spotOf,
+      meetProblem,
+      meetReady,
+      legs,
+      ok: Boolean(dest) && !reason,
+      reason,
+    };
+  },
+
+  /**
+   * 面板发一条邀约。
+   *
+   * 参数顺序：目的地、碰头城、天数、一句话、怎么去。
+   *
+   * 「怎么去」现在走协议真字段（2026-11-25，`invites.mode`），
+   * 不再拼进正文 —— 拼进去的话对方读到的正文里混着结构性数据，
+   * 而且面板上也没法把它单独显示出来。
+   */
+  async inviteFromPanel(args: unknown[]): Promise<{ ok: boolean; text: string }> {
+    const toName = String(args?.[0] ?? '').trim();
+    const meetName = String(args?.[1] ?? '').trim();
+    const days = Number(args?.[2] ?? 2);
+    const noteRaw = String(args?.[3] ?? '').trim();
+    const modeRaw = String(args?.[4] ?? '').trim();
+    if (!toName) return { ok: false, text: '先填一个目的地。' };
+    /*
+     * 选中的方式必须是这一段路**现在**真的能走的。
+     *
+     * 面板上的按钮是后端算的，但页面可能停在旧结果上（他刚改了目的地、
+     * 列表还没刷回来），于是「成都→拉萨 飞机」会配上一条只通火车的路。
+     * 这种情况**丢掉方式、不拒发整条** —— 方式是附注，不是契约。
+     */
+    const plan = this.invitePlan(toName, meetName);
+    const walkable = new Set(plan.legs.flatMap((l) => l.modes));
+    const mode = walkable.has(modeRaw) ? modeRaw : '';
+    const r = await this.inviteSomeone(toName, days, noteRaw, meetName, mode);
+    return { ok: !r.isError, text: r.text };
+  },
+
+  /**
+   * 公告栏：现在挂着的邀约 + 她发出去被接过几次。
+   *
+   * **不调 `myTakenInvites`。** 那条是「认领一次就没了」的一次性接口
+   * （服务端收到就置 `owner_seen=1`，还会在本地建一份约定）——
+   * 面板每刷一次就认领一次的话，等于替她答应了别人的约。
+   * 只读数走 `fetchStatus`，里面的 `mineTaken` 是计数，没有副作用。
+   */
+  async inviteBoard(): Promise<{
+    ready: boolean;
+    reason: string;
+    here: { id: string; name: string };
+    pool: number;
+    mineTaken: number;
+    list: Array<{ id: string; pet: string; from: string; fromName: string; to: string; toName: string; days: number; note: string; meetName: string; taken: boolean; mode: string; near: boolean; ageText: string }>;
+    canPost: string;
+  }> {
+    const here = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    /*
+     * 「现在能不能发」是一条独立的判断，和「能不能看」分开：
+     * 人在路上就看不了这一带的约，但她也确实发不出去 —— 面板要把这句写出来，
+     * 而不是让按钮灰着不解释。
+     */
+    const canPost = this.st.phase === 'traveling'
+      ? '她在路上，落地之后才发得出邀约'
+      : this.st.phase === 'home'
+        ? (this.stillResting(this.worldNow()) ? '她还在家歇着，这会儿发的约赶不上' : '')
+        : '';
+    const meet = await resolveMeetOpt(this);
+    const base = {
+      here: { id: here.id, name: here.name },
+      pool: 0,
+      mineTaken: 0,
+      list: [] as Array<{ id: string; pet: string; from: string; fromName: string; to: string; toName: string; days: number; note: string; meetName: string; taken: boolean; mode: string; near: boolean; ageText: string }>,
+      canPost,
+    };
+    if (!meet) {
+      return {
+        ready: false,
+        reason: this.hubAuthError
+          ? this.hubAuthError
+          : (this.meetUrlError
+            ? `碰面服务器那一栏读不成网址：${this.meetUrlError}`
+            : '还没配碰面服务器或 Hub 总服 —— 邀约挂在服务器上，本机看不到也发不出去。'),
+        ...base,
+      };
+    }
+    const st = await fetchStatus(meet, here.id);
+    if (!st.ok) return { ready: false, reason: `没连上碰面服务器：${st.reason}`, ...base };
+    const claimed = new Set(this.st.claimedInvites ?? []);
+    return {
+      ready: true,
+      reason: '',
+      here: base.here,
+      pool: st.pool,
+      mineTaken: st.mineTaken,
+      list: st.invites.map((x) => ({
+        id: x.id,
+        pet: this.nameOf(x.pet),
+        /* 出发城（2026-11-25）：全服可见之后，接的人得知道要先往哪儿去。 */
+        from: x.fromCity,
+        fromName: x.fromCity ? (cityById(x.fromCity)?.name ?? x.fromCity) : '',
+        to: x.to,
+        toName: cityById(x.to)?.name ?? x.to,
+        meetName: x.meetCity ? (cityById(x.meetCity)?.name ?? x.meetCity) : '',
+        days: x.days,
+        note: x.note,
+        /* 对方打算怎么去。空 = 没挑 / 老数据，界面上就不显示这一行。 */
+        mode: x.mode,
+        /* 「已经接过、或者去的就是她脚下这座」—— 面板上标一下，免得他奇怪为什么她没接。 */
+        taken: claimed.has(x.id) || x.to === here.id,
+        /* 同城标记只用来加一句「就在这儿」，不代表「只看得见这个」——名单是全服的。 */
+        near: x.near,
+        /*
+         * 「多久之前发的」。**用 `realNow()` 算，不能用 `worldNow()`** ——
+         * 服务端存的是真实时间（`new Date().toISOString()`），
+         * 而世界时钟是乘过流速的：24 倍速下「2 小时前」会被算成「2 天前」。
+         */
+        ageText: agoText(x.postedAt, this.realNow()),
+      })),
+      canPost,
     };
   },
 
@@ -830,8 +1535,22 @@ export const socialMethods: Record<string, any> = {
    * 得在一个城里、手上不能已经有别的约定、那地方得真的去得了。
    */
   async takeInvite(id: string, approved = false): Promise<{ text: string; isError?: boolean }> {
-    const meet = this.meetOptions();
-    if (!meet) return { text: '碰面服务器没配，接不了。', isError: true };
+    if (this.st.phase === 'home') {
+      const sick = this.sickUntil();
+      if (sick.untilMs > this.realNow().getTime()) {
+        return {
+          text: `她这会儿在家生病静养（${sick.reason}），最多只能在家照料菜园动植物，出不了家门 —— 等病好透了再接同行邀约。`,
+          isError: true,
+        };
+      }
+    }
+    const meet = await resolveMeetOpt(this);
+    if (!meet) {
+      return {
+        text: this.hubAuthError ? `接不了：${this.hubAuthError}` : '碰面服务器没配，接不了。',
+        isError: true,
+      };
+    }
     /*
      * **在家也能接。**
      *
@@ -1013,6 +1732,33 @@ export const socialMethods: Record<string, any> = {
       };
     }
     /*
+     * **整趟撑不住也不接**（2026-11-21，Mr.Q：「钱不够最好让她不要接邀约（花销开关打开的情况下）」）。
+     *
+     * 上面那条只判了票。一趟约不是一张票：她还得在那儿住几天、吃几天。
+     * 票买得起、到了那儿第三晚住不起，第二天只能往回走 —— 和「买不起票」是同一种难看，
+     * 只是晚了三天才丢人。
+     *
+     * 有会合点的时候两段票都要算：去成都的票和从成都去拉萨的票不是一个价。
+     * 记账关着时 `purseLeft()` 是 `null`，`pledgeAffordable` 一律放行 —— 老行为不变。
+     */
+    const legs = useMeet
+      ? [
+          { from: here, to: useMeet, km: Math.round(distanceKm(here, useMeet)), crossBorder: here.country !== useMeet.country },
+          { from: useMeet, to: dest, km: Math.round(distanceKm(useMeet, dest)), crossBorder: useMeet.country !== dest.country },
+        ]
+      : [{ from: here, to: firstStop, km, crossBorder: here.country !== firstStop.country }];
+    const trip = this.pledgeAffordable(legs, one.days, dest);
+    if (!trip.ok) {
+      return {
+        text: `这趟她撑不住：票 ${trip.fare}（最便宜那种）+ ${trip.days} 天住吃`
+          + `（一张床最低 ${trip.bed}、一天饭钱 ${trip.meals}）≈ ${trip.need}，`
+          + `手上能动用的只有 ${trip.left}。`
+          + '先别接 —— 到了那儿住不了两晚就得往回走，比不答应更难看。'
+          + '（要把花销关掉、或者把预算调大，这条才会放开。）',
+        isError: true,
+      };
+    }
+    /*
      * **赶得到吗**（2026-11-07 的 invite 档抓到）。
      *
      * 那一段日志：`洛阳当地 八点七分，动身去悉尼 —— 跟小满约在那儿碰头。轮船，8619 公里，13 天。`
@@ -1074,7 +1820,7 @@ export const socialMethods: Record<string, any> = {
      * 她已经往家走了，接了也兑现不了 —— 那才是真的「答应了做不到」。
      */
     if (this.st.returning) {
-      return { text: '她已经在往回走了，这时候接不了新的约 —— 先到家再说。' };
+      return { text: '她已经在往回走了，这时候接不了新的约 —— 先到家再说。', isError: true };
     }
     const r = await acceptInvite(meet, id);
     if (!r.ok) return { text: `没接成：${r.reason}。`, isError: true };
@@ -1118,6 +1864,23 @@ export const socialMethods: Record<string, any> = {
       city: dest.name,
     });
     this.persist();
+    this.queueLifeEffect?.('接下同行邀约', { vitalsDelta: { social: 12, fun: 6 } });
+
+    /*
+     * 接了就动身 —— 两种走法分开（2026-11-20）。
+     *
+     * **在城里待着**：今天的决策重开一次，下一轮巡检读到 pledge 自己走。
+     *
+     * 缺口就在这儿：「今天走不走」早上八点判过一次、`decidedOn` 记成今天，
+     * 而这条约是上午十点接的 —— **今天再没有第二个决策点**。于是她照原计划
+     * 把这座城逛完（「接下来」那栏原封不动：大盘鸡、戈壁滩、滑沙），
+     * 明天早上才动身；而台词是模型读着 `pledge` 现说的，早就在说「这就动身」。
+     *
+     * **说了不动，比不说更糟**：用户看到的是一句永远不兑现的预告。
+     *
+     * **在家**：`depart(now, true)` 当场出门，两个门禁都跳过（见下面那段注释）。
+     */
+    const reopen = atHome ? 'later' : this.reopenTodayDecision(now);
 
     await this.push(
       'journey.invite',
@@ -1125,6 +1888,11 @@ export const socialMethods: Record<string, any> = {
       `答应了${this.nameOf(r.withPet)}：`
       + (useMeet ? `先在${useMeet.name}碰头，再一起去${dest.name}，在那儿待 ${r.days} 天。` : `一起去${dest.name}，在那儿待 ${r.days} 天。`)
       + (r.note ? `对方留的话是「${r.note}」。` : '')
+      /*
+       * 对方挑的走法（2026-11-25）。**不当作约定** —— 票各买各的，
+       * 她自己怎么去由她定。写出来只是让她心里有数。
+       */
+      + (r.mode ? `对方打算这么过去：${r.mode}。` : '')
       + (useMeet
         ? (here.id === useMeet.id
           // 就在会合点：立刻进入「等」。
@@ -1132,18 +1900,17 @@ export const socialMethods: Record<string, any> = {
           : `\n接下来她先往${useMeet.name}去会合，见上了再一起往${dest.name}走。`)
         : (here.id === dest.id
           ? `\n本来就在${dest.name}，接下来这几天就按这个过。`
-          : `\n接下来她会真的往${dest.name}走 —— 不是明天就到，路上该多久是多久。`)),
+          : `\n接下来她会真的往${dest.name}走 —— 不是明天就到，路上该多久是多久。`))
+      + (reopen === 'reopened'
+        // 重开决策 ≠ 一定走得了（钱不够、路不通都会拦下）。所以只说「就此安排」，不替她说「已经上路」。
+        ? '\n（今天剩下的行程放下了 —— 她这就收拾东西去赶车/赶飞机。）'
+        : reopen === 'at-hour'
+          ? '\n（今天的决策点还没到 —— 到点会重新判一次，多半直接动身。）'
+          : ''),
       'flush',
     );
 
-    /*
-     * 在家接下的，**当场动身**。
-     *
-     * 按手动处理，两个门禁都跳过：加载后的宽限（「别在我装好的下一秒就消失」）
-     * 和 7–21 点的出门窗口。理由是这一趟不是闲逛 —— 她已经答应了别人，
-     * 而那条邀约 24 小时就过期，等到明天早上可能就没了。
-     */
-    if (this.st.phase === 'home') {
+    if (atHome) {
       this.log?.info(`在家接了一条去${dest.name}的邀约，这就动身。`);
       await this.depart(now, true);
     }
@@ -1159,6 +1926,22 @@ export const socialMethods: Record<string, any> = {
             ? `她本来就在${dest.name}，这几天不走。`
             : `下一站会往${dest.name}走，到了之后待满 ${r.days} 天。`))
         + (r.note ? `对方原话：「${r.note}」。` : '')
+        + (r.mode ? `对方打算这么过去：${r.mode} —— 各走各的票，她按自己的来。` : '')
+        /*
+         * **今天到底走不走，必须跟她说清**（2026-11-20）。
+         *
+         * 这段文字是她下一句话的依据。原来这里只说了「下一站会往X走」，
+         * 于是她自己补成「走完这边的景点就动身」—— 而代码里今天根本不会走。
+         * 现在按实际安排给一句，别让她替系统编时间。
+         */
+        + (atHome || reopen === 'reopened'
+          ? '\n（这会儿就该动身 —— 城里剩下的那半截不逛了。别说成「逛完再去」。）'
+          : reopen === 'at-hour'
+            // 八点前接的。那天还没判过 —— 说「明天才走」同样是假话。
+            ? '\n（今天八点那个点会判走不走，到时候多半就直接动身了。别把时间说死。）'
+            : reopen === 'here'
+              ? ''
+              : '\n（今天这一趟不安排动身了：这会儿太晚，或者她在睡。别跟他说「这就走」。）')
         + '这件事该跟他说一句 —— 说清跟谁、先去哪儿碰头、去哪儿、几天，别当成通知念。',
     };
   },
@@ -1199,31 +1982,16 @@ export const socialMethods: Record<string, any> = {
    * 对方当天下午才到的，她第二天早上才看见 —— 这就是「等一天」，可以接受。
    */
   async matesHere(p: Pledge, here: City, now: Date): Promise<{ names: string[]; ok: boolean }> {
-    const meet = this.meetOptions();
+    const meet = await resolveMeetOpt(this);
     if (!meet) return { names: [], ok: false };
     const names = (p.withPets ?? [p.withPet]).map((x) => x.trim()).filter(Boolean);
     if (!names.length) return { names: [], ok: true };
-    /*
-     * 只问「此刻在这座城的有谁」，不问日期 —— 服务端按真实写入时刻划窗口。
-     * 约好的人在不在这儿，是个当下的事，跟她的游戏内日历无关。
-     */
-    /*
-     * **四个时段都要问**（2026-11-17，zzy1053 报的，附服务端源码可核）。
-     *
-     * 原来只查 `night`。而服务端 `cloud/sight-cf/src/worker.js` 的查询是
-     * `WHERE city = ?1 AND slot = ?2 AND at >= ?3` —— **按 slot 硬过滤**，
-     * 对方在 afternoon 上报的，查 night 永远拿不到。
-     *
-     * `SLOTS` 就四个（morning / afternoon / evening / night），全查一遍再合并去重。
-     * 一天只判一次，四次请求的代价可以接受；漏一个人就废掉一天，那才是贵的。
-     *
-     * ⚠ 服务端那边 `LIMIT` 是常量 `MAX = 3`，**不读客户端传的 limit 参数** ——
-     * 单个时段最多回 3 个，四个时段合并后才有机会看到 5 个人。
-     */
-    const boards = await Promise.all(
-      (['morning', 'afternoon', 'evening', 'night'] as const)
-        .map((s) => findNeighbors(meet, here.id, s, 3).catch(() => null)),
-    );
+    const boards = meet.mode === 'hub'
+      ? [await findNeighbors(meet, here.id, 'all' as any, 20, 24 * 3_600_000).catch(() => null)]
+      : await Promise.all(
+        (['morning', 'afternoon', 'evening', 'night'] as const)
+          .map((s) => findNeighbors(meet, here.id, s, 20, 24 * 3_600_000).catch(() => null)),
+      );
     const have = new Set<string>();
     for (const b of boards) {
       for (const x of b?.list ?? []) have.add(x.pet.trim());
@@ -1234,7 +2002,21 @@ export const socialMethods: Record<string, any> = {
      */
     const ok = boards.some((b) => b?.ok);
     this.lastMeetOk = ok;
-    return { names: names.filter((n) => have.has(n)), ok };
+    const matched = names.filter((n) => have.has(n));
+    if (matched.length) {
+      if (this.st.pledge && this.st.pledge.inviteId === p.inviteId && !this.st.pledge.meetSeenAt) {
+        this.st = { ...this.st, pledge: { ...this.st.pledge, meetSeenAt: now.toISOString() } };
+        this.persist();
+      }
+    } else if (ok) {
+      const sample = [...have].slice(0, 8).join('、');
+      this.log?.info(
+        have.size > 0
+          ? `在${here.name}查过 24 小时同城名单（${have.size} 人：${sample}${have.size > 8 ? '…' : ''}），还没见着${names.join('、')}。`
+          : `在${here.name}查过 24 小时同城名单，这会儿还没见着别人（在等${names.join('、')}）。`,
+      );
+    }
+    return { names: matched, ok };
   },
 
 
@@ -1253,10 +2035,51 @@ export const socialMethods: Record<string, any> = {
      * 「接约后三天」只剩一天，她再等一天就整份约定作废 —— 明明人已经在约定的地方了。
      */
     const anchor = atMeet ? Date.parse(p.meetArrivedAt!) : Date.parse(p.acceptedAt);
-    const age = now.getTime() - anchor;
-    if (!Number.isFinite(age) || age < 0) return null;
+    const paused = atMeet ? (p.pausedWaitMs ?? 0) : (p.pausedTravelMs ?? 0);
+    const rawAge = now.getTime() - anchor;
+    if (!Number.isFinite(rawAge) || rawAge < 0) return null;
+    const age = Math.max(0, rawAge - Math.max(0, paused));
     const win = atMeet ? MEET_WAIT_WINDOW_MS : PLEDGE_TRAVEL_WINDOW_MS;
     return age <= win ? p : null;
+  },
+
+
+  /**
+   * 扣除超过 12 小时世界时间的大段停机离线时间（`worldAwayMs > PLEDGE_OFFLINE_THRESHOLD_MS`）。
+   *
+   * 无论 1x / 4x / 24x，判断门限和扣减都统一在「世界时间」同一尺度下，
+   * 避免高倍速时 3 天世界窗口早已走完却被真实 12 小时门限拦在外面一秒不扣。
+   */
+  creditPledgeOffline(now: Date, worldAwayMs: number): void {
+    const p = this.st.pledge;
+    if (!p || p.arrivedAt) return;
+    if (!Number.isFinite(worldAwayMs) || worldAwayMs <= PLEDGE_OFFLINE_THRESHOLD_MS) return;
+    const worldNow = now.getTime();
+    const worldBefore = worldNow - worldAwayMs;
+    const meet = p.meetCityId && cityById(p.meetCityId) ? p.meetCityId : undefined;
+    const atMeet = Boolean(meet && p.meetArrivedAt && Number.isFinite(Date.parse(p.meetArrivedAt)));
+    if (atMeet) {
+      const meetMs = Date.parse(p.meetArrivedAt!);
+      const raw = Math.max(0, worldNow - meetMs);
+      const overlap = Math.max(0, worldNow - Math.max(meetMs, worldBefore));
+      if (overlap <= 0) return;
+      const next = Math.min(raw, Math.round(Math.max(0, p.pausedWaitMs ?? 0) + overlap));
+      if (next !== (p.pausedWaitMs ?? 0)) {
+        this.st = { ...this.st, pledge: { ...p, pausedWaitMs: next } };
+        this.persist();
+      }
+      return;
+    }
+    const accMs = Date.parse(p.acceptedAt);
+    if (!Number.isFinite(accMs)) return;
+    const raw = Math.max(0, worldNow - accMs);
+    const overlap = Math.max(0, worldNow - Math.max(accMs, worldBefore));
+    if (overlap <= 0) return;
+    const next = Math.min(raw, Math.round(Math.max(0, p.pausedTravelMs ?? 0) + overlap));
+    if (next !== (p.pausedTravelMs ?? 0)) {
+      this.st = { ...this.st, pledge: { ...p, pausedTravelMs: next } };
+      this.persist();
+    }
   },
 
 
@@ -1385,7 +2208,7 @@ export const socialMethods: Record<string, any> = {
    * 对方要的是「这事儿黄了」，不是我们这边的账目。
    */
   async tellTheOtherSide(p: Pledge, why: string): Promise<void> {
-    const meet = this.meetOptions();
+    const meet = await resolveMeetOpt(this);
     if (!meet) return;
     const id = String(p.inviteId ?? '');
     if (!/^[a-f0-9]{16}$/.test(id)) return;
@@ -1450,6 +2273,12 @@ export const socialMethods: Record<string, any> = {
       );
       return;
     }
+    /*
+     * 人已经在前往约定下一站 `stop` 的车 / 船 / 飞机上，不在半路掐断。
+     * 接约时只估了纯行驶耗时，没算夜间等车、休息、重掷走法或坐过站延误；
+     * 既然票已经买好在赶路了，等落地后再按结果结算。
+     */
+    if (this.st.phase === 'traveling' && this.st.leg && this.st.leg.toId === stop) return;
     if (this.activePledge(now)) return;
     /*
      * 过期分三种说法。**混成一句就是替她说错话**：

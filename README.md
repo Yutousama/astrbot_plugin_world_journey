@@ -6,7 +6,7 @@
 本仓库是**开发仓库**，维护：
 
 ```text
-raw/          上游 coopani-world-journey 源码（只读基线，当前 1.12.18）
+raw/          上游 coopani-world-journey 源码（只读基线，当前 2.15.8）
 adapter/      TypeScript 套壳：宿主、配置、事件、媒体、提示词、生图提示词、HTTP、模拟
 scripts/      构建、部署、npm 源码更新、校验
 test/         TypeScript 回归测试 + test/python 的归属/会话/工具/存储单测

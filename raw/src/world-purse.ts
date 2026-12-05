@@ -11,12 +11,13 @@ import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
 } from 'cortico/core/types.ts';
 import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
-import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
+import { cityByName, cityById, CITIES, terrainOf, cityArchetypeOf, climateBandOf, type City } from './geo/cities.ts';
+import { seasonTagOf } from './geo/season.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
 import { localMoment, humanHours, localHour, shiftDateKey, tzOffsetLabel, utcFromLocal } from './clock.ts';
-import { AmapWeather, feelOf, type Forecast } from './geo/amap.ts';
+import { AmapWeather, feelOf, weatherCodeOf, type Forecast } from './geo/amap.ts';
 import { bodyFeeling, climateOfCity } from './geo/climate.ts';
 import { bearingDeg } from './geo/distance.ts';
 import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './music-peer.ts';
@@ -30,14 +31,14 @@ import { actionsPrompt } from './pet-vocab.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
-  rollLodging, rerollLodging, withHotel, lodgingLabel,
+  rollLodging, rerollLodging, withHotel, lodgingLabel, cheapestBed,
   type Lodging, type LodgingWant,
 } from './plan/lodging.ts';
 import { HotelDirectory } from './geo/hotels.ts';
 import { EateryDirectory } from './geo/eatery.ts';
 import {
   pickDestination, pickMode, canTravel, usableModesFor, buildJourney, progressOf, remainingRealHours, citiesOf,
-  beatMarks, beatKey, sentProgress, beatGapText, BEAT_GAP_DEFAULT, pickGrade,
+  beatMarks, beatKey, sentProgress, beatGapText, BEAT_GAP_DEFAULT, pickGrade, gradesFor, isInlandRiverRoute,
   type Journey,
 } from './plan/journey.ts';
 import {
@@ -95,10 +96,61 @@ import {
   decisionCrossedWhileAway, trainUnit, pick, seedOf, parseClock, parseSlotKind,
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
-  partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
-  pilgrimNote, beatText,
+  partWord, seededRandom, modeIdOf, seatHintOf, roadText, matchSpot, todayPilgrimLines,
+  pilgrimNote, beatText, lifeBusyUntilFromView, lifeNeedsCareFromView, pledgeWaitDays,
+  type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
+
+/** 读取生活层公开广播的睡眠、正在进行的动作与五条需求（30 分钟内有效）。 */
+export function readLifeScheduleFromDir(dataDir: string, nowMs: number): LifeScheduleView | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(dataDir, 'life-public.json'), 'utf8'));
+    const upd = Date.parse(String(raw?.updatedAt ?? ''));
+    if (!Number.isFinite(upd) || Math.abs(nowMs - upd) > 30 * 60_000) return null;
+
+    const asleepRaw = Date.parse(String(raw?.asleepUntil ?? ''));
+    const asleepUntilMs = Number.isFinite(asleepRaw) && asleepRaw > nowMs ? asleepRaw : 0;
+
+    let activity: LifeScheduleView['activity'] = null;
+    if (raw?.activity && typeof raw.activity === 'object') {
+      const untilMs = Date.parse(String(raw.activity.until ?? ''));
+      const id = String(raw.activity.id ?? '');
+      const label = String(raw.activity.label ?? id);
+      const kind = raw.activity.kind === 'work' ? 'work' : 'act';
+      if (id && Number.isFinite(untilMs) && untilMs > nowMs) {
+        const occupiesPlace = typeof raw.activity.occupiesPlace === 'boolean'
+          ? raw.activity.occupiesPlace
+          : (kind === 'work' || (id !== 'chat' && id !== 'rest'));
+        activity = { id, kind, label, untilMs, occupiesPlace };
+      }
+    }
+
+    let vitals: LifeScheduleView['vitals'] = null;
+    const e = Number(raw?.vitals?.energy);
+    if (Number.isFinite(e)) {
+      const f = Number(raw?.vitals?.fitness);
+      const clampOpt = (x: unknown): number | null => {
+        const n = Number(x);
+        return x !== undefined && x !== null && Number.isFinite(n)
+          ? Math.max(0, Math.min(100, n))
+          : null;
+      };
+      vitals = {
+        food: clampOpt(raw?.vitals?.food),
+        energy: Math.max(0, Math.min(100, e)),
+        clean: clampOpt(raw?.vitals?.clean),
+        fun: clampOpt(raw?.vitals?.fun),
+        social: clampOpt(raw?.vitals?.social),
+        fitness: Number.isFinite(f) ? Math.max(0, Math.min(100, f)) : 25,
+      };
+    }
+
+    return { asleepUntilMs, activity, vitals };
+  } catch {
+    return null;
+  }
+}
 
 export const purseMethods: Record<string, any> = {
   /**
@@ -172,11 +224,12 @@ export const purseMethods: Record<string, any> = {
    * 迟早写坏一次，而那次一定是她的账 —— 所以这里只递条子（`life-spend/<id>.json`），
    * 由 life 下次 tick 消费、去重、落盘。见 `references/20-跨扩展联动.md`。
    */
-  addSpent(n: number, note = ''): void {
-    if (!(n > 0)) return;
+  addSpent(n: number, note = '', meta?: { dateKey?: string; ref?: string }): string | null {
+    if (!(n > 0)) return null;
     const amount = Math.round(n);
     if (this.cfg.moneyEnabled) this.st = { ...this.st, spent: this.st.spent + amount };
-    if (this.cfg.moneyEnabled && this.cfg.payFromLife) this.queueLifeSpend(amount, note);
+    if (this.cfg.moneyEnabled && this.cfg.payFromLife) return this.queueLifeSpend(amount, note, undefined, 'spend', meta);
+    return null;
   },
 
 
@@ -196,9 +249,12 @@ export const purseMethods: Record<string, any> = {
       fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
-  ): void {
+    kind: 'spend' | 'refund' = 'spend',
+    meta?: { dateKey?: string; ref?: string },
+  ): string | null {
+    if (amount > 0 && (!this.cfg.moneyEnabled || this.cfg.payFromLife === false)) return null;
     try {
-      if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) return;
+      if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) return null;
       /*
        * 递条子之前顺手清一次旧的 —— **不另起一个轮询**。
        * 她那边处理完会把 id 写进 `life-spend-settled.json`；这份回执是我们读的、
@@ -214,6 +270,9 @@ export const purseMethods: Record<string, any> = {
         JSON.stringify({
           id,
           at: this.realNow().toISOString(),
+          ...(kind === 'refund' ? { kind: 'refund' } : {}),
+          ...(meta?.dateKey ? { dateKey: String(meta.dateKey).slice(0, 16) } : {}),
+          ...(meta?.ref ? { ref: String(meta.ref).slice(0, 64) } : {}),
           amount,
           note: String(note || '').slice(0, 60),
           ...(effect?.vitalsDelta ? { vitalsDelta: effect.vitalsDelta } : {}),
@@ -221,8 +280,10 @@ export const purseMethods: Record<string, any> = {
           ...(effect?.moodlet ? { moodlet: effect.moodlet } : {}),
         }, null, 2),
       );
+      return id;
     } catch (e) {
       this.log?.warn(`这一笔没能递给她那边：${(e as Error)?.message ?? e}`);
+      return null;
     }
   },
 
@@ -240,21 +301,28 @@ export const purseMethods: Record<string, any> = {
 
   /** 读模拟鱼生广播的精力与体质（30 分钟内有效，用于影响交通方式/景区代步与脚酸文案）。 */
   readLifeVitals(): { energy: number; fitness: number } | null {
-    try {
-      const raw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-public.json'), 'utf8'));
-      const nowMs = this.realNow().getTime();
-      const upd = Date.parse(String(raw?.updatedAt ?? ''));
-      if (!Number.isFinite(upd) || Math.abs(nowMs - upd) > 30 * 60_000) return null;
-      const e = Number(raw?.vitals?.energy);
-      const f = Number(raw?.vitals?.fitness);
-      if (!Number.isFinite(e)) return null;
-      return {
-        energy: Math.max(0, Math.min(100, e)),
-        fitness: Number.isFinite(f) ? Math.max(0, Math.min(100, f)) : 25,
-      };
-    } catch {
-      return null;
-    }
+    const nowMs = (this.realNow ? this.realNow() : new Date()).getTime();
+    const sch = readLifeScheduleFromDir(this.opts.dataDir, nowMs);
+    if (!sch?.vitals) return null;
+    return { energy: sch.vitals.energy, fitness: sch.vitals.fitness };
+  },
+
+  /** 读模拟鱼生完整实时状态（30 分钟内有效）：睡眠截止、正在做的动作、五条与体质。 */
+  readLifeSchedule(): LifeScheduleView | null {
+    const nowMs = (this.realNow ? this.realNow() : new Date()).getTime();
+    return readLifeScheduleFromDir(this.opts.dataDir, nowMs);
+  },
+
+  /** 若 life 正在睡觉或做独占场所的活动（洗澡/吃饭/做饭/打工等），返回结束时间戳（ms），否则 0。 */
+  lifeBusyUntilMs(): number {
+    const nowMs = (this.realNow ? this.realNow() : new Date()).getTime();
+    return lifeBusyUntilFromView(readLifeScheduleFromDir(this.opts.dataDir, nowMs), nowMs);
+  },
+
+  /** life 是否急需照顾生理需求（饱腹 / 清爽 / 精力任一 < 30，仅在生活层明确传出相应数值时判断）。 */
+  lifeNeedsCare(): { reasons: string[]; critical: boolean } | null {
+    const nowMs = (this.realNow ? this.realNow() : new Date()).getTime();
+    return lifeNeedsCareFromView(readLifeScheduleFromDir(this.opts.dataDir, nowMs));
   },
 
 
@@ -292,6 +360,81 @@ export const purseMethods: Record<string, any> = {
   },
 
 
+  /** 热关 `payFromLife` 或 `moneyEnabled` 时清理尚未结算的正数扣款条子，保留 `amount === 0` 状态反馈。 */
+  purgePendingSpendTickets(): number {
+    const dir = join(this.opts.dataDir, 'life-spend');
+    let names: string[] = [];
+    try { names = readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return 0; }
+    let removed = 0;
+    for (const name of names) {
+      const full = join(dir, name);
+      try {
+        const raw = JSON.parse(readFileSync(full, 'utf8')) as { amount?: unknown };
+        if (Number(raw?.amount) > 0) {
+          unlinkSync(full);
+          removed += 1;
+        }
+      } catch { /* 坏文件不动，留给既有清理逻辑 */ }
+    }
+    return removed;
+  },
+
+  /**
+   * 换便宜房时撤回/冲减尚未结算的同日换房扣款条子；若已结算则递交带 `dateKey`/`ref` 的 `kind: 'refund'` 退差价条子。
+   */
+  refundLifeSpend(amount: number, note: string, opts?: { dateKey?: string; ref?: string }): void {
+    if (!this.cfg.moneyEnabled || this.cfg.payFromLife === false || !(amount > 0)) return;
+    if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) return;
+    let rem = Math.round(amount);
+    const dir = join(this.opts.dataDir, 'life-spend');
+    const done = new Set<string>();
+    try {
+      const settledRaw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-spend-settled.json'), 'utf8'));
+      for (const x of (settledRaw?.settled ?? []) as { id?: string }[]) {
+        if (x?.id) done.add(String(x.id));
+      }
+    } catch { /* ignore */ }
+    const targetDate = opts?.dateKey ? String(opts.dateKey).slice(0, 16) : '';
+    let settledRef = '';
+    const cancelledIds = new Set<string>();
+    try {
+      const names = readdirSync(dir).filter((n) => n.endsWith('.json')).sort().reverse();
+      for (const name of names) {
+        const id = name.replace(/\.json$/, '');
+        const full = join(dir, name);
+        try {
+          const raw = JSON.parse(readFileSync(full, 'utf8')) as Record<string, unknown>;
+          const amt = Math.round(Number(raw?.amount ?? 0));
+          const ticketNote = String(raw?.note ?? '');
+          if (raw?.kind === 'refund' || !(amt > 0) || !/换酒店差价/.test(ticketNote)) continue;
+          if (targetDate && typeof raw?.dateKey === 'string' && raw.dateKey && raw.dateKey.slice(0, 16) !== targetDate) continue;
+          if (done.has(id)) {
+            if (!settledRef) settledRef = id;
+            continue;
+          }
+          if (rem <= 0) continue;
+          if (amt <= rem) {
+            unlinkSync(full);
+            cancelledIds.add(id);
+            rem -= amt;
+          } else {
+            writeFileSync(full, JSON.stringify({ ...raw, amount: amt - rem }, null, 2));
+            rem = 0;
+          }
+        } catch { /* ignore */ }
+      }
+    } catch { /* dir may not exist yet */ }
+    this.cleanupSpendTickets();
+    if (rem > 0) {
+      const useRef = (opts?.ref && !cancelledIds.has(opts.ref)) ? opts.ref : settledRef;
+      this.queueLifeSpend(rem, note, undefined, 'refund', {
+        ...(targetDate ? { dateKey: targetDate } : {}),
+        ...(useRef ? { ref: useRef } : {}),
+      });
+    }
+  },
+
+
   /** 现在手头紧不紧。记账关着或没设预算，永远不紧。 */
   /**
    * 钱袋子的档位。
@@ -306,12 +449,65 @@ export const purseMethods: Record<string, any> = {
    * 0 是「没钱了」，跟「没装生活层」是两回事，不能混（混了的后果见 `purseStage`）。
    */
   lifeAllowance(): number | null {
+    const file = join(this.opts.dataDir, 'life-public.json');
+    if (!existsSync(file)) return null;
     try {
-      const raw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-public.json'), 'utf8'));
+      const raw = JSON.parse(readFileSync(file, 'utf8'));
       const allowance = Number(raw?.ledger?.travelAllowance);
       if (Number.isFinite(allowance)) return Math.max(0, Math.round(allowance));
-    } catch { /* 没装生活层或文件坏了，退回手填预算 */ }
+      this.log?.warn('BUDGET_UNAVAILABLE: life-public.json 缺少有效的 ledger.travelAllowance 字段');
+    } catch (e) {
+      this.log?.warn(`BUDGET_UNAVAILABLE: 读取或解析 life-public.json 失败 (${e instanceof Error ? e.message : String(e)})`);
+    }
     return null;
+  },
+
+  /**
+   * 消费模拟鱼生退回的失败扣款票据（life-pending/failed/*.json）：
+   * 回滚房型、向会话推送 flush 通知并删掉已处理的失败文件。
+   */
+  async reconcileFailedPendingTickets(
+    activeStay?: { roomTypeId?: string },
+  ): Promise<{ processed: number; rolledBackRoomTypeId?: string; tickets: { id: string; reason: string; itemName?: string }[] }> {
+    const failedDir = join(this.opts.dataDir, 'life-pending', 'failed');
+    if (!existsSync(failedDir)) return { processed: 0, tickets: [] };
+    let names: string[] = [];
+    try {
+      names = readdirSync(failedDir).filter((n) => n.endsWith('.json'));
+    } catch {
+      return { processed: 0, tickets: [] };
+    }
+    const tickets: { id: string; reason: string; itemName?: string }[] = [];
+    let rolledBackRoomTypeId: string | undefined;
+    for (const name of names) {
+      const fullPath = join(failedDir, name);
+      try {
+        const raw = JSON.parse(readFileSync(fullPath, 'utf8')) as Record<string, unknown>;
+        const id = typeof raw.id === 'string' && raw.id ? raw.id : name.replace(/\.json$/, '');
+        const reason = typeof raw.failedReason === 'string' ? raw.failedReason : '扣款未成';
+        const itemName = typeof raw.itemName === 'string' ? raw.itemName : (typeof raw.note === 'string' ? raw.note : undefined);
+        const rb = typeof raw.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId ? raw.rollbackRoomTypeId : undefined;
+        if (rb && activeStay) {
+          activeStay.roomTypeId = rb;
+          rolledBackRoomTypeId = rb;
+        }
+        tickets.push({ id, reason, ...(itemName ? { itemName } : {}) });
+        await this.push(
+          'journey.road',
+          `pending-failed-${id}`,
+          `刚才那笔「${itemName || id}」未能从生活账本完成扣款（${reason}），旅途状态已自动撤回处理。`,
+          'flush',
+        );
+        try { unlinkSync(fullPath); } catch { /* ignore */ }
+      } catch {
+        try { unlinkSync(fullPath); } catch { /* ignore */ }
+      }
+    }
+    return {
+      processed: tickets.length,
+      ...(rolledBackRoomTypeId ? { rolledBackRoomTypeId } : {}),
+      tickets,
+    };
   },
 
   /**
@@ -323,7 +519,7 @@ export const purseMethods: Record<string, any> = {
    */
   purseLeft(): number | null {
     if (!this.cfg.moneyEnabled) return null;
-    const life = this.lifeAllowance();
+    const life = this.cfg.payFromLife !== false ? this.lifeAllowance() : null;
     if (life !== null) return life;
     if (this.cfg.budget <= 0) return null;
     return this.cfg.budget - (this.st.spent - this.st.earned);
@@ -331,7 +527,7 @@ export const purseMethods: Record<string, any> = {
 
   purseStage(): 'ok' | 'tight' | 'low' | 'empty' {
     if (!this.cfg.moneyEnabled) return 'ok';
-    const life = this.lifeAllowance();
+    const life = this.cfg.payFromLife !== false ? this.lifeAllowance() : null;
     if (life !== null) {
       /*
        * 生活层给的是实时余额：**只按绝对地板降档**，没有「预算的百分之几」可算。
@@ -415,28 +611,20 @@ export const purseMethods: Record<string, any> = {
    * 而实际洲际机票要六七千。三千公里以内按国内经济舱算，往上逐段加价。
    */
   fareOf(modeId: string, km: number, crossBorder = false, seatMult = 1): number {
-    /*
-     * `seatMult` 是座位档的倍数（二等 1 / 一等 1.6 / 商务 3.5 / 公务舱 2.8……）。
-     * **默认 1 = 最低档**，所以「买不买得起」（`canAffordTrip`）那条老路径不用改：
-     * 它问的是「最省能不能走」，那本来就该按最低档算。
-     */
+    const fareMult = this.readLifeTravelFareMult();
+    const round2 = (n: number) => Math.round(n * 100) / 100;
     if (modeId === 'plane') {
-      /*
-       * 国内经济舱 0.4 元/公里，跨国贵一截。
-       *
-       * 2026-11-03 模拟抓到的：不分国内国际的话，兰州飞大阪 2600 公里只要 1040 块，
-       * 比现实便宜一半 —— 她于是动不动就飞出去，预算 3000 的人 48 天花掉四万七。
-       */
-      const per = crossBorder ? 0.85 : 0.4;
-      const base = crossBorder ? 2400 : 1200;
-      return (km <= 3000 ? km * per : base + (km - 3000) * 0.9) * seatMult;
+      const per = crossBorder ? 0.68 : 0.32;
+      const base = crossBorder ? 2040 : 960;
+      const tailPer = crossBorder ? 0.45 : 0.72;
+      return round2((km <= 3000 ? km * per : base + (km - 3000) * tailPer) * seatMult * fareMult);
     }
-    /*
-     * 铁路分段算（2026-11-08）：短途高铁、长途卧铺，单价差一倍。
-     * 其余方式还是「单价 × 里程」，它们的单价不随距离变。
-     */
-    if (modeId === 'train') return km * trainUnit(km) * seatMult;
-    return km * (FARE_PER_KM[modeId as ModeId] ?? 0) * seatMult;
+    if (modeId === 'train') return round2(km * trainUnit(km) * seatMult * fareMult);
+    if (modeId === 'ship') {
+      const base = km <= 300 ? km * 0.56 : 168 + (km - 300) * 0.28;
+      return round2(base * seatMult * fareMult);
+    }
+    return round2(km * (FARE_PER_KM[modeId as ModeId] ?? 0) * seatMult * fareMult);
   },
 
   /**
@@ -548,14 +736,104 @@ export const purseMethods: Record<string, any> = {
     return Boolean(v && v.fitness >= 60);
   },
 
+  /** 检查「模拟鱼生」是否正在同开：读 life-public.json（优先）或 life-state.json 的 updatedAt，超过 24 小时无心跳的残留旧档不锁死单机设置。 */
+  hasLifeInstalled(): boolean {
+    const nowMs = this.realNow().getTime();
+    for (const file of ['life-public.json', 'life-state.json', 'life-state.json.bak']) {
+      try {
+        const raw = JSON.parse(readFileSync(join(this.opts.dataDir, file), 'utf8')) as { updatedAt?: unknown };
+        const upd = Date.parse(String(raw?.updatedAt ?? ''));
+        if (Number.isFinite(upd) && Math.abs(nowMs - upd) <= 24 * 3_600_000) return true;
+      } catch { /* 继续检查下一个候选文件 */ }
+    }
+    return false;
+  },
 
-  pickSeatFor(modeId: string, km: number, crossBorder: boolean): SeatGrade | undefined {
+  /** 读取生活层「驾照」持证情况：优先认 life-public.json.certs；旧版无 certs 字段时回退只读 life-state.json。 */
+  readLifeHasLicense(): boolean {
+    try {
+      const pub = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-public.json'), 'utf8')) as { certs?: unknown };
+      if (Array.isArray(pub?.certs)) return pub.certs.includes('驾照');
+    } catch { /* 无公开广播或读盘失败时尝试状态档 */ }
+    for (const file of ['life-state.json', 'life-state.json.bak']) {
+      try {
+        const st = JSON.parse(readFileSync(join(this.opts.dataDir, file), 'utf8')) as { job?: { certs?: unknown } };
+        if (Array.isArray(st?.job?.certs)) return st.job.certs.includes('驾照');
+      } catch { /* 继续尝试备份档 */ }
+    }
+    return false;
+  },
+
+  /** 综合判断是否可自驾/租车/开房车：同开「模拟鱼生」时严格认生活层考取的驾照，仅独立运行才走设置开关。 */
+  effectiveHasLicense(): boolean {
+    if (this.hasLifeInstalled()) return this.readLifeHasLicense();
+    return Boolean(this.cfg.hasLicense);
+  },
+
+  /** 读取「模拟鱼生」当前城镇的旅费倍率（townBuffs.travelFareMult），24h 内有效，按 mtimeNs + size 缓存，默认 1。 */
+  readLifeTravelFareMult(): number {
+    const nowMs = this.realNow().getTime();
+    const file = join(this.opts.dataDir, 'life-public.json');
+    try {
+      const st = statSync(file, { bigint: true });
+      const cached = this.lifeFareMultCache;
+      if (cached && cached.mtimeNs === st.mtimeNs && cached.size === st.size) {
+        if (!Number.isFinite(cached.updMs) || Math.abs(nowMs - cached.updMs) > 24 * 3_600_000) return 1;
+        return cached.value;
+      }
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+        updatedAt?: unknown;
+        townBuffs?: { travelFareMult?: unknown };
+      };
+      const upd = Date.parse(String(raw?.updatedAt ?? ''));
+      const val = Number(raw?.townBuffs?.travelFareMult);
+      const clamped = Number.isFinite(val) && val > 0 ? Math.max(0.6, Math.min(1.5, val)) : 1;
+      this.lifeFareMultCache = { mtimeNs: st.mtimeNs, size: st.size, updMs: upd, value: clamped };
+      if (!Number.isFinite(upd) || Math.abs(nowMs - upd) > 24 * 3_600_000) return 1;
+      return clamped;
+    } catch {
+      this.lifeFareMultCache = null;
+      return 1;
+    }
+  },
+
+
+  pickSeatFor(
+    modeId: string,
+    km: number,
+    crossBorder: boolean,
+    wantedWord = '',
+    pair?: { from: City; to: City },
+  ): SeatGrade | undefined {
     const mode = modeById(modeId);
     if (!mode) return undefined;
     const cheapest = this.fareOf(modeId, km, crossBorder);
     const left = this.purseLeft();
     const purse = left === null ? null : left / Math.max(1, cheapest);
-    return pickGrade(mode, km, purse);
+    const list = gradesFor(mode, km, pair);
+    const hint = seatHintOf(wantedWord);
+    const inland = Boolean(pair && modeId === 'ship' && isInlandRiverRoute(pair.from, pair.to));
+    if (hint && list.length) {
+      const canAfford = (g: SeatGrade) => purse === null || g.mult <= Math.max(1, purse * 0.85);
+      if (hint === 'cruise-prefer') {
+        const order = inland
+          ? ['river-cruise', 'inside-cabin']
+          : ['theme-cruise', 'ocean-balcony', 'sightseeing-boat', 'river-cruise'];
+        for (const gid of order) {
+          const hit = list.find((g) => g.id === gid && canAfford(g));
+          if (hit) return hit;
+        }
+      } else if (hint === 'river-cruise') {
+        const hit = list.find((g) => g.id === 'river-cruise' && canAfford(g))
+          ?? list.find((g) => g.id === 'ocean-balcony' && canAfford(g))
+          ?? list.find((g) => g.id === 'sightseeing-boat' && canAfford(g));
+        if (hit) return hit;
+      } else {
+        const exact = list.find((g) => g.id === hint && canAfford(g));
+        if (exact) return exact;
+      }
+    }
+    return pickGrade(mode, km, purse, Math.random, pair);
   },
 
 
@@ -569,13 +847,102 @@ export const purseMethods: Record<string, any> = {
    * 门槛是余钱的八成：留两成，到家之后还要过日子。
    * 没记账、预算填 0 时一律算回得去。
    */
-  canAffordTrip(km: number, crossBorder = false): boolean {
+  canAffordTrip(km: number, crossBorder = false, pair?: { from: City; to: City }): boolean {
     const left = this.purseLeft();
     if (left === null) return true;
     if (left <= 0) return false;
-    const cheapest = Math.min(...(['bus', 'train', 'plane', 'ship', 'car'] as const)
-      .map((id) => this.fareOf(id, km, crossBorder)));
+    const cheapest = this.cheapestFare(km, crossBorder, pair);
     return cheapest <= left * 0.8;
+  },
+
+  /**
+   * 这一对上最便宜那张票。
+   *
+   * 给了 `from / to` 时，只算这对城市间**真能走的方式**（`usableModesFor`）：
+   * 跨海 / 跨洲 / 大陆 ↔ 台湾不能坐火车，不算不存在的 0.21 元/公里地面票。
+   */
+  cheapestFare(km: number, crossBorder = false, pair?: { from: City; to: City }): number {
+    const usable = pair ? usableModesFor(pair.from, pair.to, km).map((m) => m.id) : [];
+    const ids = usable.length ? usable : (['bus', 'train', 'plane', 'ship', 'car'] as const);
+    return Math.min(...ids.map((id) => this.fareOf(id, km, crossBorder)));
+  },
+
+
+  /**
+   * 接一趟约，**整趟**撑不撑得住（2026-11-21，Mr.Q：「钱不够最好让她不要接邀约」）。
+   *
+   * ## 为什么票钱那道闸不够
+   *
+   * `takeInvite` 早就判了「票买不买得起」，判据是 `affordMode` 的一半余钱。
+   * 但一趟约不是一张票：她还要在那儿住 `days` 天、吃 `days` 天。
+   * 票买得起、到了那儿第三晚就住不起，第二天只能往回走 ——
+   * 那和「没买起票」是同一种难看，只是晚了三天。
+   *
+   * ## 判据只有一条：下界 ≤ 余钱
+   *
+   * ```
+   * 需要 = 票（每段最便宜那张） + （最便宜的一张床 + 一日三餐）× 天数
+   * ```
+   *
+   * - 床用 `cheapestBed()`，**不掷骰子**：同一份状态接不接得上一条约，不该看运气。
+   * - 不乘折扣系数：票钱那一层已经卡在「余钱一半」，这里再乘一遍等于双重要求，
+   *   结果是她几乎再也接不上任何约。要的是「撑得住」，不是「宽裕」。
+   * - 记账关着 / 预算不限时 `purseLeft()` 是 `null` → **一律放行**（老行为一个字不变）。
+   *
+   * 回执要把四笔数都摆出来，否则她只能笼统说「钱不够」，用户没法判断是不是自己预算填错了。
+   */
+  pledgeAffordable(
+    legs: readonly { readonly km: number; readonly crossBorder?: boolean; readonly from?: City; readonly to?: City }[],
+    days: number,
+    to: City,
+  ): {
+    ok: boolean; need: number; left: number | null;
+    fare: number; bed: number; meals: number; days: number;
+  } {
+    const left = this.purseLeft();
+    const n = Math.min(14, Math.max(1, Math.round(Number(days) || 1)));
+    const bed = cheapestBed(to.priceIdx ?? 1, to.country !== 'CN', terrainOf(to));
+    /*
+     * **票钱取整**。`fareOf` 是 0.33 元/公里那种算式，直接拼进回执会变成
+     * 「票 204.60000000000002」—— 浮点尾巴进了给人看的句子，一眼就是机器写的。
+     */
+    const fare = Math.round(legs.reduce((sum, l) => {
+      const pair = l.from && l.to ? { from: l.from, to: l.to } : undefined;
+      return sum + this.cheapestFare(l.km, l.crossBorder === true, pair);
+    }, 0));
+    const need = fare + (bed + MEALS_PER_DAY) * n;
+    return { ok: left === null || need <= left, need, left, fare, bed, meals: MEALS_PER_DAY, days: n };
+  },
+
+  /**
+   * 从家自主出发前的最低整趟门槛校验：
+   * 余额达到 tight（>= 900）或足够负担「最低往返路费 + 最少停留天数（2 天）最便宜住吃」才放行；
+   * 手头在 low / empty 档（< 420）或连最省一趟往返吃住都付不起时，先留在家里攒钱。
+   */
+  homeDepartAffordable(from: City, to: City, km: number): { ok: boolean; need: number; left: number | null } {
+    const left = this.purseLeft();
+    if (left === null) return { ok: true, need: 0, left: null };
+    const stage = this.purseStage();
+    if (stage === 'empty' || stage === 'low') {
+      const check = this.pledgeAffordable(
+        [
+          { km, crossBorder: from.country !== to.country, from, to },
+          { km, crossBorder: to.country !== from.country, from: to, to: from },
+        ],
+        STAY_DAYS_MIN,
+        to,
+      );
+      return { ok: false, need: check.need, left };
+    }
+    const check = this.pledgeAffordable(
+      [
+        { km, crossBorder: from.country !== to.country, from, to },
+        { km, crossBorder: to.country !== from.country, from: to, to: from },
+      ],
+      STAY_DAYS_MIN,
+      to,
+    );
+    return { ok: check.ok, need: check.need, left };
   },
 
 
@@ -668,12 +1035,19 @@ export const purseMethods: Record<string, any> = {
     if (!this.cfg.moneyEnabled) return '';
     const { spent, earned } = this.st;
     const tail = earned > 0 ? `，打工挣了 ${earned} 块` : '';
+    if (this.cfg.payFromLife === false) {
+      if (this.cfg.budget <= 0) return `这一趟由他出钱（不扣你的钱包），目前记了 ${spent} 块${tail}。`;
+      const left = this.cfg.budget - (spent - earned);
+      if (left <= 0) return `这一趟由他出钱（不扣你的钱包），已花 ${spent} 块${tail}，预算 ${this.cfg.budget} 已经花超了。`;
+      if (left < TIGHT_THRESHOLD) return `这一趟由他出钱（不扣你的钱包），已花 ${spent} 块${tail}，预算 ${this.cfg.budget}，只剩 ${left} 块，得省着来。`;
+      return `这一趟由他出钱（不扣你的钱包），已花 ${spent} 块${tail}，预算 ${this.cfg.budget}，还剩 ${left} 块。`;
+    }
     const life = this.lifeAllowance();
     if (life !== null) {
-      /* 生活层是实时余额，没有「预算」这个数可报 —— 说还能动用多少，别说预算多少。 */
-      if (life <= 0) return `这一趟花了 ${spent} 块${tail}，手头的钱已经见底了。`;
-      if (life < TIGHT_THRESHOLD) return `这一趟花了 ${spent} 块${tail}，还能动用 ${life} 块，得省着来。`;
-      return `这一趟花了 ${spent} 块${tail}，还能动用 ${life} 块。`;
+      /* 生活层是实时余额，没有「预算」这个数可报 —— 说清从她自己钱包扣且还能动用多少，不与「你请客」混淆。 */
+      if (life <= 0) return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），已花 ${spent} 块${tail}，手头的钱已经见底了。`;
+      if (life < TIGHT_THRESHOLD) return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），已花 ${spent} 块${tail}，还能动用 ${life} 块，得省着来。`;
+      return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），已花 ${spent} 块${tail}，还能动用 ${life} 块。`;
     }
     if (this.cfg.budget <= 0) return `这一趟已经花了 ${spent} 块${tail}。`;
     // 还剩多少按净值算：挣的钱确实能花。
@@ -756,11 +1130,23 @@ export const purseMethods: Record<string, any> = {
 
     this.unsettledRideFare = r.unsettled;
 
-    const changed = r.spent !== this.st.spent || r.applied.length !== (this.st.rideApplied?.length ?? 0);
+    const prevApplied = this.st.rideApplied ?? [];
+    const prevIds = new Set(prevApplied.map((a) => a.id));
+    const prevSpent = this.st.spent;
+    const changed = r.spent !== prevSpent || r.applied.length !== prevApplied.length;
     if (!changed) return;
 
     this.st = { ...this.st, spent: r.spent, rideApplied: r.applied };
     this.persist();
+
+    // 开了「花鱼自己的钱」时，第三方打车与房车租赁入账同步向模拟鱼生递条子，避免只记旅行账不扣现金。
+    if (this.cfg.moneyEnabled && this.cfg.payFromLife) {
+      for (const a of r.applied) {
+        if (a.status === 'applied' && a.fare > 0 && !prevIds.has(a.id)) {
+          this.queueLifeSpend(a.fare, a.kind === 'rental' ? (a.note || '房车租赁') : (a.note || '打车'));
+        }
+      }
+    }
 
     /*
      * 推事件是**一次模型调用**，所以不能「一条异常推一条」。
@@ -806,14 +1192,56 @@ export const purseMethods: Record<string, any> = {
   writePublic(): void {
     try {
       const now = this.worldNow();
-      const c = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+      const homeCity = this.resolveHome().city;
+      const c = this.cityOrNull(this.st.hereId) ?? homeCity;
       const d = this.diary.current;
       const leg = this.st.phase === 'traveling' && this.st.leg ? citiesOf(this.st.leg) : null;
+      const restEnd = this.restEndsAt();
+      const w = this.st.work;
+      const pl = this.st.pledge;
+      const partyNames = pl
+        ? [...(pl.withPets?.length ? pl.withPets : (pl.withPet ? [pl.withPet] : []))]
+        : [];
+      const atSpot = this.atSpotNow();
+      const onWay = atSpot ? null : this.onWayNow();
+      const cityMoment = localMoment(now, c.tz);
+      const cityMonth = Number(cityMoment.dateKey.slice(5, 7)) || (now.getMonth() + 1);
+      const activeWeather = this.plan?.weather
+        ?? (this.homeWeather?.dateKey === cityMoment.dateKey && this.homeWeather.cityId === c.id ? this.homeWeather.w : null);
+      const mapTransport = (modeId?: string | null, seatId?: string | null, seat?: string | null): 'train' | 'hsr' | 'flight' | 'bus' | 'ship' | 'drive' | null => {
+        if (!modeId) return null;
+        if (modeId === 'plane') return 'flight';
+        if (modeId === 'car') return 'drive';
+        if (modeId === 'bus' || modeId === 'ship') return modeId;
+        if (modeId === 'train') {
+          if (seatId?.includes('hsr') || /高铁|动车/.test(seat ?? '')) return 'hsr';
+          return 'train';
+        }
+        return null;
+      };
+      const destCityId = this.st.phase === 'traveling' && this.st.leg
+        ? this.st.leg.toId
+        : (this.st.announceCityId || pl?.meetCityId || pl?.cityId || this.st.ask?.cityId || null);
+      const destinationCity = this.st.phase === 'traveling' && this.st.leg
+        ? (leg?.to?.name ?? this.cityName(this.st.leg.toId))
+        : (destCityId ? this.cityName(destCityId) : null);
+      const transportMode = this.st.phase === 'traveling' && this.st.leg
+        ? mapTransport(this.st.leg.modeId, this.st.leg.seatId, this.st.leg.seat)
+        : mapTransport(pl?.modeId);
+      const upcomingTripDays = this.st.phase === 'staying' && this.st.announceDepartOn
+        ? 1
+        : (this.st.phase === 'home' && restEnd && restEnd.getTime() > now.getTime()
+          ? Math.max(1, Math.ceil((restEnd.getTime() - now.getTime()) / 86_400_000))
+          : null);
       const snap = publicSnapshot({
         worldNow: now.getTime(),
         speed: this.speedNow(),
         phase: this.st.phase,
         hotelTier: this.st.phase === 'staying' ? (this.st.lodging?.value?.tier ?? '') : '',
+        home: { id: homeCity.id, name: homeCity.name },
+        rest: restEnd && restEnd.getTime() > now.getTime() ? { until: restEnd.toISOString() } : null,
+        work: w ? { cityId: w.cityId, gig: w.gig, until: w.until } : null,
+        party: pl && partyNames.length ? { with: partyNames, days: pl.days } : null,
         city: { id: c.id, name: c.name, tz: c.tz },
         leg: this.st.phase === 'traveling' && this.st.leg
           ? {
@@ -822,6 +1250,9 @@ export const purseMethods: Record<string, any> = {
             fromName: leg?.from?.name ?? this.st.leg.fromId,
             toName: leg?.to?.name ?? this.st.leg.toId,
             modeId: this.st.leg.modeId,
+            ...(this.st.leg.seatId ? { seatId: this.st.leg.seatId } : {}),
+            ...(this.st.leg.seat ? { seat: this.st.leg.seat } : {}),
+            ...(typeof this.st.leg.seatMult === 'number' ? { seatMult: this.st.leg.seatMult } : {}),
             departedAt: this.st.leg.departedAt,
             arriveAt: this.st.leg.arriveAt,
           }
@@ -837,6 +1268,16 @@ export const purseMethods: Record<string, any> = {
         applied: this.st.rideApplied ?? [],
         /* 下一站，给鱼鱼出行的包车续站用。见 `nextStopForPublic`。 */
         nextStop: this.nextStopForPublic(),
+        onWay,
+        atSpot,
+        wishes: this.st.wishes.map((id) => this.cityName(id)),
+        destinationCity,
+        transportMode,
+        cityArchetype: cityArchetypeOf(c),
+        climateBand: climateBandOf(c),
+        seasonTag: seasonTagOf(cityMonth, c.lat),
+        weatherCode: weatherCodeOf(activeWeather),
+        upcomingTripDays,
       });
       const file = join(this.opts.dataDir, PUBLIC_FILE);
       const tmp = `${file}.tmp`;
@@ -917,6 +1358,27 @@ export const purseMethods: Record<string, any> = {
   },
 
 
+  /** 此刻是否正在某个景点区间内。 */
+  atSpotNow(): { name: string; until: string } | null {
+    if (this.st.phase !== 'staying') return null;
+    if (this.st.work) return null;
+    const here = this.cityOrNull(this.st.hereId);
+    const plan = this.plan;
+    if (!here || !plan) return null;
+    const moment = localMoment(this.worldNow(), here.tz);
+    if (this.st.rest && this.st.rest.dateKey === moment.dateKey) return null;
+    const b = plan.beats.findLast(
+      (x) => x.kind === 'activity' && x.until !== undefined
+        && x.at <= moment.decimal && moment.decimal < x.until,
+    );
+    if (!b || b.until === undefined) return null;
+    return {
+      name: b.spot ?? b.what,
+      until: utcFromLocal(plan.dateKey, b.until, here.tz).toISOString(),
+    };
+  },
+
+
   /**
    * 此刻是不是正在城里移动（打车 / 公交 / 骑车去下一个点）。
    *
@@ -930,7 +1392,18 @@ export const purseMethods: Record<string, any> = {
    * 和 `uiSnapshot`（面板 + 别的扩展读）。**同一个判断，不许分两份写** ——
    * 分开写迟早会出现「她说的」和「面板写的」对不上。
    */
-  onWayNow(): { what: string; leftMin: number; arriveAt: string } | null {
+  onWayNow(): {
+    what: string;
+    from: string;
+    to: string;
+    mode: string;
+    departAt: string;
+    arriveAt: string;
+    totalMin: number;
+    leftMin: number;
+    progress: number;
+  } | null {
+    if (this.st.work) return null;
     const here = this.cityOrNull(this.st.hereId);
     const plan = this.plan;
     if (!here || !plan) return null;
@@ -942,16 +1415,68 @@ export const purseMethods: Record<string, any> = {
     // 到达时刻 = 这一段之后第一个非通勤节点。`planDay` 正是照这个关系排的。
     const end = plan.beats.find((b) => b.at > c.at && b.kind !== 'commute');
     if (!end || moment.decimal >= end.at) return null;
-    /*
-     * `arriveAt` 用 `HH:MM` 而不是 `fmtHour` 的「十点三十四分」：
-     * 这个字段是给**别的扩展**读的（用户原话：「不然 sub 扩展没法搞了」），
-     * 中文时刻它得再解析一遍。给人的那句话在 `nowSummary` 里，那里才用中文。
-     */
-    const totalMin = Math.round(end.at * 60);
+
+    const fmtHHMM = (h: number): string => {
+      const m = Math.round(h * 60);
+      return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    };
+    const spanMin = Math.max(1, Math.round((end.at - c.at) * 60));
+    const leftMin = Math.max(1, Math.round((end.at - moment.decimal) * 60));
+    const progress = Math.round(
+      Math.max(0, Math.min(1, (moment.decimal - c.at) / Math.max(1 / 60, end.at - c.at))) * 100,
+    );
+
+    const mode = /渡船|轮渡/.test(c.what)
+      ? '渡船'
+      : /包车/.test(c.what)
+        ? '包车'
+        : /开车|自驾/.test(c.what)
+          ? '自驾'
+          : /打车|出租|网约车/.test(c.what)
+            ? '打车'
+            : /地铁/.test(c.what)
+              ? '地铁'
+              : /公交|大巴/.test(c.what)
+                ? '坐公交'
+                : /共享单车|自行车|骑车|单车/.test(c.what)
+                  ? '骑自行车'
+                  : /电瓶车|电动车/.test(c.what)
+                    ? '骑电瓶车'
+                    : /走着|步行|走路/.test(c.what)
+                      ? '走路'
+                      : '出行';
+
+    const destFromText = c.what
+      .replace(/^.*?(?:坐渡船去|坐包车去|开车去|打车去|坐地铁去|坐公交去|骑共享单车去|扫了辆电瓶车去|走着去|步行去|去)/, '')
+      .replace(/（.*?）$/g, '')
+      .trim();
+    const to = (end.spot && end.spot.trim()) || destFromText || end.what;
+
+    // 起点：优先取此前最近的活动景点（若刚回过酒店或当天首段出门则从住处出发）。
+    let from = plan.lodging?.name?.trim() || '住处';
+    for (let i = plan.beats.length - 1; i >= 0; i--) {
+      const b = plan.beats[i]!;
+      if (b.at >= c.at) continue;
+      if (b.kind === 'hotel' || b.kind === 'wake' || b.kind === 'breakfast') {
+        from = plan.lodging?.name?.trim() || '住处';
+        break;
+      }
+      if (b.kind === 'activity' && b.spot && b.spot.trim()) {
+        from = b.spot.trim();
+        break;
+      }
+    }
+
     return {
       what: c.what,
-      leftMin: Math.max(1, Math.round((end.at - moment.decimal) * 60)),
-      arriveAt: `${String(Math.floor(totalMin / 60) % 24).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`,
+      from,
+      to,
+      mode,
+      departAt: fmtHHMM(c.at),
+      arriveAt: fmtHHMM(end.at),
+      totalMin: spanMin,
+      leftMin,
+      progress,
     };
   },
 
@@ -969,6 +1494,31 @@ export const purseMethods: Record<string, any> = {
    */
   purseTravelLine(): string {
     if (!this.cfg.moneyEnabled) return '';
+    if (this.cfg.payFromLife === false) {
+      const hasLife = existsSync(join(this.opts.dataDir, 'life-state.json')) || this.lifeAllowance() !== null;
+      if (this.cfg.budget <= 0) {
+        if (!hasLife) return '';
+        return this.st.spent > 0
+          ? `这一趟由他出钱（不扣你的钱包），目前记了 ${this.st.spent} 块花销。`
+          : '这一趟由他出钱，不扣你的钱包。';
+      }
+      const left = this.cfg.budget - (this.st.spent - this.st.earned);
+      const spentPart = this.st.spent > 0 ? `目前记了 ${this.st.spent} 块，` : '';
+      if (left <= 0) return `这一趟由他出钱（不扣你的钱包），${spentPart}预算 ${this.cfg.budget} 已用完。`;
+      if (left < PURSE_TIGHT.floor) return `这一趟由他出钱（不扣你的钱包），${spentPart}预算还剩 ${left} 块，得省着来。`;
+      return `这一趟由他出钱（不扣你的钱包），${spentPart}预算还剩 ${left} 块。`;
+    }
+    const life = this.lifeAllowance();
+    if (life !== null) {
+      const spentPart = this.st.spent > 0 ? `已花 ${this.st.spent} 块，` : '';
+      if (life <= 0) {
+        return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}能动用的钱见底了 —— 想走下一段，得先在这座城打几天短工攒路费。`;
+      }
+      if (life < PURSE_TIGHT.floor) {
+        return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}还能动用 ${life} 块，走不远也住不好；想去的地方太远，就先攒。`;
+      }
+      return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}还能动用 ${life} 块。`;
+    }
     const left = this.purseLeft();
     if (left === null) return '';
     const spentPart = this.st.spent > 0 ? `这一趟花了 ${this.st.spent} 块，` : '';
@@ -979,6 +1529,13 @@ export const purseMethods: Record<string, any> = {
       return `${spentPart}能动用 ${left} 块，走不远也住不好；想去的地方太远，就先攒。`;
     }
     return `${spentPart}能动用 ${left} 块。`;
+  },
+
+
+  withUserLine(): string {
+    return this.cfg.withUser
+      ? '同行状态：这一趟你和他一起走（叙事同行，聊天和日记里自然说「我们」，把坐车、吃住和逛景点当成两个人一起经历的事；只是你不知道他现实那头此刻在忙什么）。'
+      : '';
   },
 
 
@@ -995,16 +1552,37 @@ export const purseMethods: Record<string, any> = {
       // 直接用世界时间相减。原来是用「真实剩余 × 出发时的倍速」反算，
       // 用户中途改倍速就会算错 —— 而倍速恰恰是最常被改的那个旋钮。
       const remainWorld = Math.max(0, (Date.parse(leg.arriveAt) - now.getTime()) / 3_600_000);
+      const isThemeCruise = leg.seatId === 'theme-cruise' || leg.seat === '主题远洋游轮';
+      const isScenicTrain = leg.seatId === 'scenic-train' || leg.seat === '全景观光专列';
+      const isCampervan = leg.seatId === 'campervan' || leg.seat === '房车自驾';
+      const isRiverCruise = leg.seatId === 'river-cruise' || /内河|河轮/.test(leg.seat ?? '');
+      const seatFeatureNote = isThemeCruise
+        ? '船上有顶层泳池与水滑道、海上大剧院、轮换主题餐厅和室内电玩街区（一价全包）。'
+        : isScenicTrain
+          ? '专列配有全景弧形观景窗、观景餐车、餐吧和独立软卧包厢。'
+          : isCampervan
+            ? '这辆房车自带便携灶台和星空卧铺，沿途营地能自己做饭、过夜。'
+            : isRiverCruise
+              ? '内河游轮沿江缓行，甲板与茶廊可看两岸山影与江岸灯火。'
+              : '';
       return [
-        `在路上。${from?.name ?? leg.fromId} → ${to?.name ?? leg.toId}，${mode?.name ?? leg.modeId}。`,
+        `在路上。${from?.name ?? leg.fromId} → ${to?.name ?? leg.toId}，${mode?.name ?? leg.modeId}${leg.seat ? `（${leg.seat}）` : ''}。`,
+        seatFeatureNote,
         `${leg.km} 公里，这一趟 ${humanHours(leg.durationWorldHours)}，已经走了 ${progress}%。`,
         `还剩约 ${humanHours(remainWorld)}的世界时间。`,
         leg.viaIds.length ? `路上经过：${leg.viaIds.map((id) => this.cityName(id)).join('、')}。` : '',
         // 这一趟为什么走：赴约和「待够了想换地方」在记忆里不是同一件事。
-        String(this.cfg.meetUrl ?? '').trim() !== '' && this.lastMeetOk === false
+        /*
+         * 判「这一栏能不能用」走 `meetUsable()`，不判字符串非空（2026-11-21）。
+         * 填了 `ftp://bad` 时非空为真，可请求一次都没发出去 ——
+         * 这时候说「没连上」是错的，那台服务器根本没人试过。
+         */
+        this.meetUsable() && this.lastMeetOk === false
         ? '碰面服务器这会儿没连上，暂时不知道这一带还有谁。'
         : '',
+      typeof this.withUserLine === 'function' ? this.withUserLine() : '',
       this.pledgeText(now),
+      this.purseTravelLine(),
         /*
          * **赶路那天也要报日记欠账。**
          *
@@ -1015,6 +1593,7 @@ export const purseMethods: Record<string, any> = {
          * 时区按**目的地**算：晚上落脚的、写日记的那一天，是到了那儿之后的一天。
          */
         this.diaryLine(now, to ?? here),
+        this.currentNowPhotoTag(),
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
 
@@ -1032,7 +1611,13 @@ export const purseMethods: Record<string, any> = {
        * 早就被截断的那条 `journey.home`，写出来一律是「这一趟结束了」。
        */
       const why = homeReasonText(this.st.homeReason);
-      const been = this.st.everVisited.length ? `走到现在一共到过 ${this.st.everVisited.length} 个地方。` : '';
+      /*
+       * 在家也要报「去过哪些地方」，而且要给名字。
+       *
+       * 原来只报一个数（「走到现在一共到过 12 个地方」）—— 数字回答不了
+       * 「下一趟别再去重复的地方」这个问题（2026-11-24 读者报告）。
+       */
+      const been = this.visitedLine();
       /*
        * **在家这一支要自己报天气和钱**（2026-11-17）。
        *
@@ -1046,7 +1631,9 @@ export const purseMethods: Record<string, any> = {
         `${here.name}。${rest}`,
         why,
         been,
+        typeof this.withUserLine === 'function' ? this.withUserLine() : '',
         `家里这样：${bodyFeeling(here, here)}`,
+        here.port ? '这座城有港口码头，下一站去别的港口城市可以选坐游轮或河轮。' : '',
         weatherLine(homeW),
         this.purseTravelLine(),
         /*
@@ -1055,6 +1642,7 @@ export const purseMethods: Record<string, any> = {
          * 这一趟的一部分。
          */
         this.diaryLine(now, here),
+        this.currentNowPhotoTag(),
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
 
@@ -1104,6 +1692,7 @@ export const purseMethods: Record<string, any> = {
       // 体感以「家」为参照：她是从兰州出来的鱼，到湿热的南方和回西北，
       // 身体的第一反应不是一回事。这句话让她随时说得出「受不受得了」。
       `身体感觉：${bodyFeeling(here, this.resolveHome().city)}`,
+      here.port ? '这座城有港口码头，下一站去别的港口城市可以选坐游轮或河轮。' : '',
       /*
        * **店名要给她。**
        *
@@ -1162,7 +1751,7 @@ export const purseMethods: Record<string, any> = {
        * **正在路上**。这一条要给出「还要几分钟」—— 只说「在路上」，
        * 她还是答不出用户最想知道的那个数。
        */
-      onWay ? `此刻在路上：${onWay.what}，还要 ${onWay.leftMin} 分钟才到。` : '',
+      onWay ? `此刻在路上：${onWay.what}（${onWay.from} → ${onWay.to}，进度 ${onWay.progress}%，还要 ${onWay.leftMin} 分钟，预计 ${onWay.arriveAt} 到）。` : '',
       /*
        * **这趟有车**（2026-11-06 补）。
        *
@@ -1173,8 +1762,10 @@ export const purseMethods: Record<string, any> = {
        * 判据是 `st.car` 而不是当天的通勤方式：车是跟着人走的，不是某一段的交通。
        */
       this.st.car
-        ? `这一趟开着车（${this.st.car.fuel === 'ev' ? '电车' : '油车'}），`
-          + '城里出门也是开车，不是靠腿。'
+        ? this.st.car.camper
+          ? `这一趟开着房车（${this.st.car.fuel === 'ev' ? '电车' : '油车'}），城里出门自己开，车上带灶台和卧铺，晚上可驻营地过夜省房费。`
+          : `这一趟开着车（${this.st.car.fuel === 'ev' ? '电车' : '油车'}），`
+            + '城里出门也是开车，不是靠腿。'
         : '',
       /*
        * **今天在城里怎么挪**（2026-11-07）。
@@ -1197,6 +1788,20 @@ export const purseMethods: Record<string, any> = {
       restingToday && this.st.rest
         ? `今天歇着，剩下的点都不去了（${this.st.rest.reason}）—— 饭点照吃，晚上照常回酒店。`
         : '',
+      (() => {
+        const sch = this.readLifeSchedule?.() ?? null;
+        if (!sch) return '';
+        const realMs = this.realNow().getTime();
+        const busyMs = lifeBusyUntilFromView(sch, realMs);
+        const care = lifeNeedsCareFromView(sch);
+        if (busyMs > realMs && sch.activity?.occupiesPlace) {
+          return `这会儿正在「${sch.activity.label}」，出门的日程跟着往后顺延，等忙完再走。`;
+        }
+        if (care) {
+          return `这会儿先照看身体（${care.reasons.join('、')}），出门安排顺延着等你先补好。`;
+        }
+        return '';
+      })(),
       this.todaySoFar(plan, moment.decimal),
       next ? `下一个点：${fmtHour(next.at)} ${next.what}。` : '今天的点都过完了，该睡了。',
       /*
@@ -1221,9 +1826,16 @@ export const purseMethods: Record<string, any> = {
        * 它决定了接下来几天去哪、待多久，而她不会主动去查 —— 只写在事件里的话，
        * 那件事在第三天就只剩一句被截断的上下文。
        */
+      typeof this.withUserLine === 'function' ? this.withUserLine() : '',
       this.pledgeText(now),
       this.songHint(now),
       this.st.wishes.length ? `想去还没去的：${this.st.wishes.map((id) => this.cityName(id)).join('、')}。` : '',
+      /*
+       * 去过哪儿。**必须和「想去哪儿」一样每回合都在** —— 这一条是读者报上来的
+       * 「反复回同一座城、还说没去过」的正面修法：她要挑下一站，就得先知道自己到过哪。
+       */
+      this.visitedLine(),
+      this.currentNowPhotoTag(),
     ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
   },
 
@@ -1317,6 +1929,7 @@ export const purseMethods: Record<string, any> = {
   },
 
   diaryLine(now: Date, here: City): string {
+    if (this.cfg.diaryEnabled === false) return '';
     if (this.st.phase === 'home' && this.lifeActive()) {
       return '日记：这会儿在家过日子，日记写到生活那边去（life_diary_write）。';
     }
@@ -1358,7 +1971,12 @@ export const purseMethods: Record<string, any> = {
      */
     if (p.meetCityId && !p.arrivedAt) {
       if (p.meetArrivedAt) {
-        const waited = Math.max(0, Math.floor((now.getTime() - Date.parse(p.meetArrivedAt)) / 86_400_000));
+        const want = new Set(namesIn(p).map((x) => x.trim()));
+        const seenInPlan = (this.plan?.neighbors ?? []).some((n: { pet: string }) => want.has(n.pet.trim()));
+        if (p.meetSeenAt || seenInPlan) {
+          return `跟${this.whoOfPledge(p)}约在${meetName}见 —— 最近在这儿看见过对方落脚，准备一起去${name}，在那儿待 ${p.days} 天。`;
+        }
+        const waited = pledgeWaitDays(now, p);
         return `跟${this.whoOfPledge(p)}约在${meetName}见，你已经到了`
           // 别写「等了两三天（第 1 天）」——两个数放在一起会自相矛盾。
           + (waited > 0 ? `、在这儿等了 ${waited} 天` : '')
@@ -1369,7 +1987,7 @@ export const purseMethods: Record<string, any> = {
            * 往同一座城走，接约那边没有任何约束；不写这一句，她会把「没露面」
            * 当成对方失约，而实际是这机制本来就不保证。
            */
-          + (this.lastMeetOk === false ? '，刚才没连上碰面服务器，暂时不知道对方到了没有。' : '，人还没露面。')
+          + (this.lastMeetOk === false ? '，刚才没连上碰面服务器，暂时不知道对方到了没有。' : '，暂时还没见着人。')
           + `这趟碰不碰得上不一定 —— 等见到了再一起去${name}，在那儿待 ${p.days} 天。`;
       }
       return `答应了${this.whoOfPledge(p)}在${meetName}碰头，再一起去${name}待 ${p.days} 天 —— 正在往${meetName}赶。`;
@@ -1408,6 +2026,12 @@ export const purseMethods: Record<string, any> = {
 
 
   writeDiary(body: string, dateKey?: string): { text: string; isError?: boolean } {
+    if (this.cfg.diaryEnabled === false) {
+      return {
+        text: '旅行日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或日记面板重新打开「启用旅行日记」）。',
+        isError: true,
+      };
+    }
     if (this.st.phase === 'home' && this.lifeActive()) {
       return {
         text: '你现在在家过日子，生活和旅行两个扩展都开着时，在家期间请用 life_diary_write 写生活日记；出门旅行再用旅行日记。',
@@ -1455,6 +2079,31 @@ export const purseMethods: Record<string, any> = {
     }
     const list = this.st.wishes.map((id) => this.cityName(id)).join('、') || '空';
     return { text: `${had ? '本来就在' : '记下了'}：${c.name}${why ? `（${why}）` : ''}。想去的地方：${list}。` };
+  },
+
+
+  /**
+   * 去过哪些地方 —— 一回合一行（2026-11-24 读者报告）。
+   *
+   * 读者原话：「决定下一站的时候不看日记，反复去同一个地方旅游硬说自己没去过。」
+   * 根子不在语气，在**事实没在她手上**：`everVisited` 只写进了 state 和面板，
+   * 从没进过 `{{journey.now}}`。她要说得出口，只能自己去翻日记 ——
+   * 而挑下一站的时候没人提醒她翻。
+   *
+   * 只给名字和总数，不给年份和摘要：这一行的用处是「别把到过的地方说成头一回」，
+   * 不是让她背履历。要细节她会去调 `journey_diary_read`。
+   */
+  visitedLine(): string {
+    const here = this.st.hereId;
+    const been = this.st.everVisited.filter((id) => id !== here);
+    if (!been.length) return '';
+    const recent = been.slice(-8).reverse();
+    const names = recent.map((id) => this.cityName(id)).join('、');
+    const tail = been.length > recent.length
+      ? `只列最近 ${recent.length} 座，一共 ${been.length} 个地方`
+      : `一共 ${been.length} 个地方`;
+    return `去过的地方（近的在前）：${names}。${tail} —— 这些地方都到过了，`
+      + '再说起是「又来」，不是「第一次」。';
   },
 
 
@@ -1508,7 +2157,7 @@ export const purseMethods: Record<string, any> = {
        * 默认 `en`，老用户一个字节不变。
        */
       'journey.imageLang': this.cfg.imagePromptLang === 'zh'
-        ? '中文。这个后端读中文（Qwen-Image / Kolors 这类），写中文细节不会丢 —— 而且中文更短，不容易撞 `describe` 的 60 字上限。'
+        ? '中文。这个后端原生理解中文，写中文细节更准、也不易撞 `describe` 的 120 字上限。'
         : '英文。这个后端是 CLIP 系（SDXL / SD1.5 / Flux），写中文会出乱码和画笔字水印。',
       /*
        * **「只有她一个人」这句话太弱，模型会自己补一个同行者（2026-11-11）。**
@@ -1524,7 +2173,7 @@ export const purseMethods: Record<string, any> = {
        * 这一条每回合都进上下文，是所有叙述的地基。
        */
       'journey.withUser': this.cfg.withUser
-        ? '同行（叙事上说「我们」）'
+        ? '他和你一起同行（叙事同行）：聊天和日记用「我们」，你仍不知道他屏幕那头此刻在做什么。'
         /*
          * **改第二人称**（2026-11-18，zzy1053 报的）。
          *
@@ -1535,7 +2184,7 @@ export const purseMethods: Record<string, any> = {
          * 而调用不同扩展时人称会变（调 journey 冒 she、调 terrarium 是 I）——
          * 说明这不是指代歧义，是**文风被模板带偏**。
          */
-        : '你一个人在路上。那个人隔着屏幕看你 —— 不在你身边、不在你的车上、不在你的桌上；你看不见他，也不知道他此刻在做什么。别把他写进画面里，也别把该你做的事分给他。',
+        : '你独自在路上；对方隔着屏幕看你，不在身边，别把他写进画面或分派事务。',
       // 路上的密度是他设的：关掉时她得知道「这一路没人叫我是正常的」，不然会自己编话填进来。
       'journey.beatGap': beatGapText(this.cfg.beatGap),
       // 出发地是配置项（用户能改），而「她是哪儿的鱼」也**由它决定** ——
@@ -1555,6 +2204,10 @@ export const purseMethods: Record<string, any> = {
        * 她自己那份才是对的。
        */
       'journey.actions': actionsPrompt(),
+      'journey.promptProfileCount': String(this.promptEditorStore?.loadProfiles?.().length ?? 0),
+      'journey.promptSnapshotCount': String(this.promptEditorStore?.loadHistory?.().length ?? 0),
+      'journey.promptAutoSwitch': this.cfg.promptAutoSwitch !== false ? '已开启' : '已关闭',
+      'journey.promptHasDraft': this.promptEditorStore?.loadDraft?.() ? '有待保存草稿' : '无',
     };
   },
 

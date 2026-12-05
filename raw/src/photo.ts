@@ -64,15 +64,13 @@ export interface PhotoScene {
   /** 当地几号。 */
   readonly day?: number;
   /**
-   * **她这一刻正在做什么**（2026-11-08 Mr.Q：「能把鱼看到的说到的直接写入图片提示词嘛？」）。
-   *
-   * 传的是**日程里那一格的事实**（「在亚龙湾坐了香蕉艇，前面那个浪把整条艇掀起来」），
-   * 不是她的台词。所以先做一遍清洗：引号去掉、超长截断 ——
-   * 画面里不许出现文字，带引号的话很容易被模型当成招牌写进去。
-   *
-   * 留空 = 不写这一句（老调用方一个字不用改）。
+   * 从作息/日程里带入的当前活动，经 `cleanDoing` 过滤掉房评与过短噪音后拼入提示词。
    */
   readonly doing?: string;
+  /**
+   * 图鉴库视觉参考（来自 `data/image-library/` 匹配到的角色/服饰/场景特征，可为空）。
+   */
+  readonly libraryHint?: string;
   /**
    * 她自己写的一句「画面里是什么」（2026-11-10，Mr.Q：「能让桌宠自己写提示词嘛」）。
    *
@@ -132,6 +130,11 @@ export interface PhotoScene {
    */
   readonly cast?: string;
   /**
+   * 有人出镜，但**外观交给参考图**。此时不再写人物描述 ——
+   * 两套外观同时给，模型会各听一半，出来最难看。
+   */
+  readonly castFromRef?: boolean;
+  /**
    * 镜头朝哪：`ground`（默认，脚下的景）还是 `sky`（抬头看天）。
    *
    * 2026-11-05 加。起因是 Mr.Q 要一张星空，她在九寨沟晚上八点 —— 拍出来只有脚边的
@@ -152,6 +155,8 @@ export interface PhotoScene {
   readonly onRoad?: boolean;
   /** 路上坐的是什么（火车 / 长途汽车 / 自驾）。只有在路上时才有意义。 */
   readonly mode?: string;
+  /** 正在前往的目的城市名（onRoad 前半程时区分出发地与目的地）。 */
+  readonly destCity?: string;
   /**
    * **极简模式：只写「城市 + 景点 + 光」，其余一个字都不加**（2026-11-11）。
    *
@@ -174,20 +179,47 @@ export interface PhotoScene {
 }
 
 export interface PhotoRequest {
-  /** OpenAI 兼容的根地址，如 `https://api.openai.com/v1`。 */
+  /** 服务根地址。OpenAI 兼容填到 `/v1` 为止；千问填**纯域名**（不带 `/api/v1`）。 */
   readonly api: string;
+  /**
+   * 走哪条协议（2026-11-23）。留空 = `openai`，老调用处一个字都不用改。
+   *
+   * `qwen` 不是「OpenAI 兼容 + 换个地址」——路径、请求体、返回三样都不同，
+   * 所以必须显式传进来，不能靠地址去猜（见 `image-backend.ts` 的注释）。
+   */
+  readonly protocol?: string;
   readonly key: string;
   /** 模型 id。留空用 `gpt-image-1`。 */
   readonly model?: string;
   readonly size?: string;
   readonly prompt: string;
   readonly timeoutMs?: number;
+  /** 外部取消信号（如工具被打断时中止请求）。 */
+  readonly signal?: AbortSignal;
+  /**
+   * 参考图（`data:image/...;base64,...`）。**只有确认服务端吃这个字段时才传** ——
+   * 见 `world-photo.ts` 的 `refsAllowed()`：方舟系认 `image`，OpenAI 官方与
+   * 硅基流动那一支要么走 `/images/edits`、要么字段叫别的名字。
+   */
+  readonly refs?: readonly string[];
 }
 
 /** 生成结果。字节直接交给宿主，由它算哈希、落 `data/media/`。 */
 export interface PhotoBytes {
   readonly bytes: Uint8Array;
   readonly mime: string;
+  /** 平台明确返回 usage 字段时的令牌统计；不返回则省略。 */
+  readonly usage?: {
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly cacheHitTokens: number;
+    readonly cacheMissTokens: number;
+  };
+  /**
+   * 服务端不收 `image` 字段，已去掉参考图重发成功。
+   * 上层据此把「参考图没生效」写进日志 —— 静默降级会让用户以为图鉴没配好。
+   */
+  readonly refsDropped?: boolean;
 }
 
 /** 默认模型。多数兼容接口都认 `gpt-image-1` 这一套请求体。 */
@@ -267,9 +299,65 @@ const SOME_PEOPLE = '近处空着，远处几个虚化的人影，看不清脸';
  */
 const FAR_PEOPLE = '远处散着几个很小的行人，看不清脸';
 const NO_TEXT = '不要出现可读的文字和水印';
-/** 硬约束那一句在哪儿 —— 季节句、体感句都往它前面插。两种措辞都要认。 */
-const hardAnchorAt = (base: string): number =>
-  Math.max(base.lastIndexOf(NO_PEOPLE), base.lastIndexOf(SOME_PEOPLE));
+
+/*
+ * ## 人这一格：六个题材共用一套判定（2026-11-20）
+ *
+ * 读者报的两条，根子是同一个：**「画面里没有人物」这四个字是写死在模板里的**，
+ * 而「这张有没有她」是另一条路算出来的。两条路各说各的，撞上就自相矛盾。
+ *
+ * - 食物 / 小物：模板写死「画面里没有人物」，可她那张明明带着参考图 ——
+ *   模型一边看到一张脸，一边被告知画面里没有人，出来是「有时候有、有时候没有」。
+ * - 街景 / 节日：模板写死「远处几个虚化的人影」，同样没读过 `cast`。
+ *
+ * 所以这里给出一套共用句：**有人时说什么、没人时交给各题材自己说**
+ * （特写说「没有人物」，景区说「远处几个人影」—— 这两种不能合并）。
+ */
+const CAST_ONE = '画面里有一个人：';
+const CAST_ONLY = '画面里只有这一个人，不要出现其他人。';
+/*
+ * ## 「服装」不能跟着参考图锁死（2026-11-20）
+ *
+ * 原来这句是「保持脸型、发型与**服装**一致」。参考图一给，她穿同一件衣服
+ * 拍遍全程 —— 而照片本来就是一天一张、跨十几座城的，衣服不变才不像真的。
+ *
+ * 参考图管的是**这个人是谁**（脸型、五官、发型），穿什么归这一张的描述。
+ * 顺带一句「衣着按这一张的描述来」，是因为图鉴里还会命中 `outfits` 条目、
+ * 那张图也是会发出去的：不写这句，模型照样会照着服饰图锁衣服。
+ */
+const CAST_REF_LINE = '人物以参考图为准：脸型、五官和发型保持一致，衣着按这一张的描述来。';
+
+const castTextOf = (scene: PhotoScene): string => String(scene.cast ?? '').trim();
+
+/** 这张要不要出现在画面里。`castFromRef` 也算 —— 参考图本身就是「有她」的证据。 */
+const hasPerson = (scene: PhotoScene): boolean => castTextOf(scene) !== '' || scene.castFromRef === true;
+
+/**
+ * 有人时该说的两句：外观（文字给，或者交给参考图）＋ 存在性约束（不许再画别人）。
+ *
+ * **只在 `hasPerson()` 为真时调用**；没人那张说什么，由各题材自己定。
+ */
+function personLines(scene: PhotoScene): string {
+  const cast = castTextOf(scene);
+  const out: string[] = [];
+  if (cast) out.push(`${CAST_ONE}${cast}。`);
+  else if (scene.castFromRef) out.push(CAST_REF_LINE);
+  out.push(CAST_ONLY);
+  return out.join('');
+}
+
+/**
+ * 硬约束那一段从哪儿开始 —— 季节句、体感句、图鉴锚点都往它前面插。
+ *
+ * 取这几句里**最靠前**那一处，不是最靠后：人那几句现在是一整块
+ * （外观 + 存在性约束），图鉴锚点插在中间会把「她是谁」和「只有她」切开。
+ */
+const hardAnchorAt = (base: string): number => {
+  const marks = [NO_PEOPLE, SOME_PEOPLE, CAST_ONE, CAST_REF_LINE, CAST_ONLY]
+    .map((m) => base.lastIndexOf(m))
+    .filter((i) => i >= 0);
+  return marks.length ? Math.min(...marks) : -1;
+};
 
 /**
  * 一道菜该用哪套器物。
@@ -672,9 +760,11 @@ function foodPrompt(scene: PhotoScene): string {
     : fsun.phase === 'night' ? '窗外黑着，玻璃上映着屋里的灯'
       : fsun.phase === 'twilight' || fsun.phase === 'blue' ? '窗外已经很暗，玻璃上只有屋里的影子'
         : fsun.phase === 'afterglow' || fsun.phase === 'golden' ? '窗外还剩一点光，玻璃上是暗的'
-          : winter && cold ? '窗玻璃上结着一层水汽，外面是白的'
-            : summer ? '窗开着，外面亮得刺眼'
-              : '窗外亮着，玻璃上什么也没有';
+          : fsun.phase === 'low'
+            ? (winter && cold ? '窗玻璃上结着一层水汽，外面是白的' : summer ? '窗开着，外面亮得刺眼' : '窗外亮着，玻璃上什么也没有')
+            : winter && cold ? '窗玻璃有水汽，外面大白天路灯未亮'
+              : summer ? '窗开着，外面大白天亮得刺眼，路灯未亮'
+                : '窗外大白天街景，路灯未亮';
 
   /*
    * 食物是室内，光只有一件事：从窗进来，还是靠一盏灯。
@@ -720,6 +810,11 @@ function foodPrompt(scene: PhotoScene): string {
    * 于是一碗饭被摆进「厚釉粗陶盘」，还撒上葱花和辣椒段，焦点要求对在盘沿。
    * 一张图里三处对不上。没有菜名就只写「一桌饭」，器物交给模型按地区常识填。
    */
+  /*
+   * 人这一格按 `hasPerson()` 走（2026-11-20）：她出镜那张（自拍、或者带着参考图
+   * 一起拍一顿饭）不能再被写死「画面里没有人物」—— 那句和参考图正面打架，
+   * 出来的图会「有时候有她、有时候没有」。没人那张照旧。
+   */
   return `一张食物特写照片：${what}。${ware ? `${ware}。` : ''}${room}。${outside}。`
     /*
      * **构图不许中心对称**（2026-11-12 晚，Mr.Q：「饺子全是中心对称的」）。
@@ -730,7 +825,7 @@ function foodPrompt(scene: PhotoScene): string {
      * 真实的随手拍有三件事：**镜头不正对着它、主体不在正中、有东西斜切进画面**。
      */
     + `${light}${steam}。低机位，斜四十度，主体偏一侧不居中，桌沿斜切入画，`
-    + `浅景深，焦点在${focus}。${NO_PEOPLE}。${NO_TEXT}。`;
+    + `浅景深，焦点在${focus}。${hasPerson(scene) ? personLines(scene) : `${NO_PEOPLE}。`}${NO_TEXT}。`;
 }
 
 /**
@@ -920,7 +1015,10 @@ function streetPrompt(scene: PhotoScene): string {
     ? '光是灰白的，路灯刚亮但还照不出影子'
     : !ssun.daylit
       ? nightLook
-      : lightLine({ phase: ssun.phase, overcast: ssun.overcast, precip: ssun.precip, indoor: false });
+      : lightLine({
+        phase: ssun.phase, overcast: ssun.overcast, precip: ssun.precip, indoor: false,
+        morning: ((scene.hour % 24) + 24) % 24 < 12,
+      });
   /*
    * **景点名要进标题句（2026-11-11）。**
    *
@@ -972,8 +1070,14 @@ function streetPrompt(scene: PhotoScene): string {
   const streetSky = ssun.daylit || ssun.whiteNight
     ? `${skyLine(ssun.phase, ssun.overcast, ssun.precip, ssun.whiteNight)}。`
     : '';
+  /*
+   * 有人这张（2026-11-20）：街景照样要人气，但她出镜时不能一句都不提她 ——
+   * 参考图发过去、正文却说「近处空着」，模型要么把她画成路人，要么复制出两个。
+   * 措辞保留「远处还有人」：街景的空旷感不能因为她在画面里就消失。
+   */
   return `一张街道照片：${named}的街。${lookShort}。${streetSky}${light}。35mm 平视。`
-    + `${SOME_PEOPLE}。${NO_TEXT}。`;
+    + `${hasPerson(scene) ? `${personLines(scene)}其余的人只在远处出现，虚化、看不清脸。`
+      : `${SOME_PEOPLE}。`}${NO_TEXT}。`;
 }
 
 /**
@@ -1107,7 +1211,9 @@ function festivalPromptEu(scene: PhotoScene, lat: number): string {
             : '摊上堆着南瓜——橙黄的、青灰的、带瘤的；苹果装在木筐里；'
               + '栗子在铁锅的黑砂里翻炒，冒着白汽；干玉米挂在棚柱上成一串';
   return `一张照片：${scene.city}，${look}。`
-    + `${festivalLight(scene)}。平视或微微俯拍。${SOME_PEOPLE}。${NO_TEXT}。`;
+    + `${festivalLight(scene)}。平视或微微俯拍。`
+    + `${hasPerson(scene) ? `${personLines(scene)}其余的人只在远处出现，虚化、看不清脸。` : `${SOME_PEOPLE}。`}`
+    + `${NO_TEXT}。`;
 }
 
 function festivalPrompt(scene: PhotoScene): string {
@@ -1174,7 +1280,9 @@ function festivalPrompt(scene: PhotoScene): string {
    * 过一遍 `stripSkyClauses`：节日这张的画面主体是一地东西，天由 `skyLine` 说。
    */
   return `一张照片：${scene.city}，${stripSkyClauses(look[key] ?? look.autumn)}。`
-    + `${festivalLight(scene)}。平视或微微仰拍。${SOME_PEOPLE}。${NO_TEXT}。`;
+    + `${festivalLight(scene)}。平视或微微仰拍。`
+    + `${hasPerson(scene) ? `${personLines(scene)}其余的人只在远处出现，虚化、看不清脸。` : `${SOME_PEOPLE}。`}`
+    + `${NO_TEXT}。`;
 }
 
 /**
@@ -1259,8 +1367,10 @@ function detailPrompt(scene: PhotoScene): string {
     phase: dsun.phase, overcast: dsun.overcast, precip: dsun.precip, indoor: true,
     whiteNight: dsun.whiteNight,
   });
+  /* 同 `foodPrompt`：有人那张不能再写死「画面里没有人物」（2026-11-20）。 */
   return `一张特写照片：${item}。${light}。`
-    + `45 度俯拍，主体偏在一侧、不摆正中，浅景深，焦点落在最亮的那一小块上。${NO_PEOPLE}。${NO_TEXT}。`;
+    + `45 度俯拍，主体偏在一侧、不摆正中，浅景深，焦点落在最亮的那一小块上。`
+    + `${hasPerson(scene) ? personLines(scene) : `${NO_PEOPLE}。`}${NO_TEXT}。`;
 }
 
 /* ============================================================================
@@ -1297,9 +1407,15 @@ function detailPrompt(scene: PhotoScene): string {
  * 那种矛盾不是措辞问题，是同一件事被三个地方各说了一遍。
  */
 
-/** 一年中的第几天（用每月 15 号做代表日，误差不超过一周，对光的分档无影响）。 */
-function dayOfYear(month: number): number {
-  return 30.4 * ((((Math.trunc(month) - 1) % 12) + 12) % 12) + 15;
+/** 月初累计天数（平年），用于结合 month/day 计算准确年内日序。 */
+const MONTH_START_DOY = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334] as const;
+
+/** 一年中的第几天（未传或非法 day 回退每月 15 号）。 */
+function dayOfYear(month: number, day?: number): number {
+  const mIdx = (((Math.trunc(month) - 1) % 12) + 12) % 12;
+  const dRaw = typeof day === 'number' && Number.isFinite(day) ? Math.trunc(day) : 15;
+  const d = dRaw >= 1 && dRaw <= 31 ? dRaw : 15;
+  return MONTH_START_DOY[mIdx]! + d;
 }
 
 /**
@@ -1309,8 +1425,10 @@ function dayOfYear(month: number): number {
  * 均时差（±16 分钟）忽略 —— 它影响的是「日出早两分钟还是晚两分钟」，
  * 换不到任何一个光档。
  */
-function solarHourOf(hour: number, lon: number, tz: string, month: number): number {
-  const off = tzOffsetHours(tz, new Date(Date.UTC(2026, Math.max(0, month - 1), 15, 12)));
+function solarHourOf(hour: number, lon: number, tz: string, month: number, day?: number): number {
+  const dRaw = typeof day === 'number' && Number.isFinite(day) ? Math.trunc(day) : 15;
+  const d = dRaw >= 1 && dRaw <= 31 ? dRaw : 15;
+  const off = tzOffsetHours(tz, new Date(Date.UTC(2026, Math.max(0, month - 1), d, 12)));
   if (!Number.isFinite(off)) return hour;
   const standardMeridian = off * 15;
   return hour + (lon - standardMeridian) / 15;
@@ -1328,10 +1446,11 @@ export function sunAltitude(
   hour: number,
   lon?: number,
   tz?: string,
+  day?: number,
 ): number {
   if (!Number.isFinite(lat)) return 0;
-  const sh = lon !== undefined && tz ? solarHourOf(hour, lon, tz, month) : hour;
-  const decl = 23.44 * Math.sin((2 * Math.PI / 365) * (dayOfYear(month) - 81));
+  const sh = lon !== undefined && tz ? solarHourOf(hour, lon, tz, month, day) : hour;
+  const decl = 23.44 * Math.sin((2 * Math.PI / 365) * (dayOfYear(month, day) - 81));
   const H = 15 * (sh - 12);
   const rad = Math.PI / 180;
   const sinAlt = Math.sin(lat * rad) * Math.sin(decl * rad)
@@ -1358,10 +1477,10 @@ export type SunPhase =
 
 export function sunPhase(alt: number): SunPhase {
   if (alt >= 50) return 'noon';
-  /* 30° 以上影子还短；15–30° 才是「斜光」——兰州六月十八点太阳在 26°，
-     那时候的影子已经斜了，不该算正白天的平光。 */
+  /* 30° 以上影子还短；10–30° 是白昼斜照（含北方深秋下午大白天），
+     10° 以下才进入日落前约四十分钟的低角度暖光与长影。 */
   if (alt >= 30) return 'day';
-  if (alt >= 15) return 'slant';
+  if (alt >= 10) return 'slant';
   if (alt >= 2) return 'low';
   if (alt >= -1) return 'golden';
   if (alt >= -6) return 'afterglow';
@@ -1409,6 +1528,8 @@ export interface LightInput {
    * 拍整座城（无 `spot`）、在家、景点判为 `urban` → 城里。
    */
   readonly urban?: boolean;
+  /** 当地上半天（0–12 点）：用于区分破晓余晖与日落余晖。 */
+  readonly morning?: boolean;
 }
 
 /**
@@ -1428,8 +1549,16 @@ export function lightLine(input: LightInput): string {
   }
 
   if (indoor) {
-    if (phase === 'noon' || phase === 'day') return '光从窗子斜进来，桌上有一块亮';
-    if (phase === 'slant' || phase === 'low') return '窗光斜进来，桌面上一块暖色';
+    if (phase === 'noon' || phase === 'day' || phase === 'slant') {
+      return overcast
+        ? '大白天明亮天光，屋里清亮不开暖灯'
+        : '大白天明亮白色日光，屋里不开暖灯';
+    }
+    if (phase === 'low') {
+      return overcast
+        ? '窗外天光偏平微暗，屋里光线柔和'
+        : '太阳偏低，窗外斜照进柔和日光，屋里仍属白天';
+    }
     if (phase === 'golden' || phase === 'afterglow') return '屋里已经偏暗，只有靠窗那一块还亮着';
     return '一盏暖黄的灯从上方罩下来，桌面反光';
   }
@@ -1442,13 +1571,15 @@ export function lightLine(input: LightInput): string {
   }
 
   switch (phase) {
-    case 'noon': return '顶光，影子几乎落在脚下';
-    case 'day': return '日光偏亮，影子短而清楚';
-    case 'slant': return '光斜着打过来，立面上分出明暗';
+    case 'noon': return '大白天充足顶光，影子几乎落在脚下';
+    case 'day': return '大白天充足日光，影子短而清楚';
+    case 'slant': return '白天充足日光斜照，立面上明暗分明';
     case 'low': return '光从很低的角度打过来，影子拖得很长';
     /* 颜色只在天那一句说（`skyLine`）。这儿再说一遍橙红，等于给晚霞加倍。 */
     case 'golden': return '太阳贴着地平线，物体边缘发亮';
-    case 'afterglow': return '太阳刚落，地面已经暗下来，影子没有了';
+    case 'afterglow': return input.morning
+      ? '天快亮了，太阳还没出来，地面微暗没有影子'
+      : '太阳刚落，地面已经暗下来，影子没有了';
     case 'blue': return '物体只剩下轮廓，窗灯刚亮';
     case 'twilight': return '几乎全黑，只看得清近处物体的轮廓';
     /*
@@ -1513,9 +1644,9 @@ export function skyLine(
       : '天是一整片灰白的云，低低压着';
   }
   switch (phase) {
-    case 'noon': return '天是饱和的蓝，顶上一两朵积云';
-    case 'day': return '天是浅蓝的，云很少';
-    case 'slant': return '天往浅里退，西边有一层薄云';
+    case 'noon': return '晴朗饱和的蓝天，顶上一两朵积云';
+    case 'day': return '晴朗通透的蓝天，云很少';
+    case 'slant': return '白天晴朗干净的蓝天，高处几丝薄云';
     case 'low': return '天还是蓝的，只有贴近地平线那一带泛暖';
     case 'golden': return '天从橙红过渡到深蓝';
     default: return '地平线一层橙，往上迅速转深蓝';
@@ -1558,8 +1689,8 @@ export function weatherLine(precip: string, phase: SunPhase): string {
  *
  * `lon` / `tz` 可选：`world.ts` 那条路径只拿得到纬度，不传就退回钟点近似。
  */
-export function daylitAt(lat: number, month: number, hour: number, lon?: number, tz?: string): boolean {
-  return phaseIsDaylit(sunPhase(sunAltitude(lat, month, hour, lon, tz)));
+export function daylitAt(lat: number, month: number, hour: number, lon?: number, tz?: string, day?: number): boolean {
+  return phaseIsDaylit(sunPhase(sunAltitude(lat, month, hour, lon, tz, day)));
 }
 
 /**
@@ -1584,9 +1715,10 @@ export function shotIsNight(opts: {
   hour: number;
   lon?: number;
   tz?: string;
+  day?: number;
 }): boolean {
   if (opts.repaint) return false;
-  if (daylitAt(opts.lat, opts.month, opts.hour, opts.lon, opts.tz)) return false;
+  if (daylitAt(opts.lat, opts.month, opts.hour, opts.lon, opts.tz, opts.day)) return false;
   /*
    * **白夜不算夜拍**（2026-11-12 实图之后）。
    *
@@ -1596,7 +1728,7 @@ export function shotIsNight(opts: {
    *
    * 判据：午夜太阳高度还在 -16° 以上，这一夜就没有黑透过，按白天那套参数走。
    */
-  const altMid = sunAltitude(opts.lat, opts.month, 0, opts.lon, opts.tz);
+  const altMid = sunAltitude(opts.lat, opts.month, 0, opts.lon, opts.tz, opts.day);
   return !(altMid > -16);
 }
 
@@ -1666,21 +1798,6 @@ export function lightBand(lat: number, month: number, hour: number): LightBand {
 }
 
 /**
- * 一天里的哪一段。极简模式只用这个词说时间 —— 「下午」两个字模型就懂，
- * 「斜光把影子拉得很长，色温偏暖」这种它反而不如自己会。
- */
-function dayPart(hour: number): string {
-  if (hour < 5) return '深夜';
-  if (hour < 8) return '清晨';
-  if (hour < 11) return '上午';
-  if (hour < 14) return '正午前后';
-  if (hour < 17) return '下午';
-  if (hour < 19) return '傍晚';
-  if (hour < 22) return '晚上';
-  return '深夜';
-}
-
-/**
  * ## 极简模式：只写「城市 + 景点 + 光」（2026-11-11）
  *
  * 用户沃兔拿豆包做了我这台机器做不到的对照实验：
@@ -1705,11 +1822,153 @@ function dayPart(hour: number): string {
  * - **她写的画面 / 用户写的怎么拍**：那是人的意图，优先级本来就最高（1.2.8 的顺序）。
  * - **一条极短的硬约束**：不写「没有人物」，模型很爱往空镜里塞一个陌生人。
  *
- * ### 什么时候不启用
+ * ### 覆盖范围（极简模式 v2）
  *
- * 抬头拍天（`view: 'sky'`）和在路上（`onRoad`）退回完整模板 ——
- * 前者要按纬度、月份、天气算天上到底是星是云，这个不写就是编；
- * 后者画面不属于某一座城，地名那套在这儿不成立。
+ * 所有 `scene.minimal` 场景（包括 `onRoad` 旅途与全部 6 类 `subject`）统一进入 `minimalPrompt()`：
+ * 抬头看天（`sky`）直接拼接 `skyOf` 天象结论，在途（`onRoad`）按具体题材（如车上餐食、旅途小物或车窗外风景）生成短句。
+ */
+/** 清洗并截断提示词自由文本（去除引号、压缩空白并限制长度）。 */
+function cleanPhotoText(raw: string | undefined, minLen: number, maxLen: number): string {
+  const t = String(raw ?? '').replace(/[「」『』“”"]/g, '').replace(/\s+/g, ' ').trim();
+  if (t.length < minLen) return '';
+  return t.length > maxLen ? `${t.slice(0, maxLen)}…` : t;
+}
+
+const HOTEL_REVIEW_NOISE_RE = /办理入住|办入住|退房|拿房卡|前台|标间|大床房|双床房|性价比|Wi-?Fi|早饭一般|住处很|隔音|床垫|(?:酒店|民宿|青旅|客栈|宾馆|招待所|房间|窗帘|淋浴).{0,6}(?:不错|一般|很好|挺好|挺软|太硬|干净|太差|很差|太脏|便宜|很贵|吵)/i;
+
+/**
+ * 清洗作息动作文本：滤除酒店房评与入住流程噪音，避免污染室外生图画面。
+ */
+export function cleanDoing(raw: string | undefined): string {
+  const t = cleanPhotoText(raw, 4, 40);
+  if (!t) return '';
+  if (HOTEL_REVIEW_NOISE_RE.test(t)) return '';
+  return t;
+}
+
+/**
+ * 极简模式灯光/时段短语：按太阳高度角细分白昼充足日光、日落过渡与夜晚/深夜，
+ * 避免北方冬半年下午白昼被模糊词诱导成黄昏，也避免刚日落就被一刀切写成「深夜」。
+ */
+/** 把载具与舱位/座位名规整为自然的在途取景短语，避免「在自驾上」「在海景阳台房上」。 */
+export function onRoadViewPhrase(mode: string): string {
+  const m = String(mode ?? '').trim();
+  if (!m) return '在车上往外看';
+  if (/步行/.test(m)) return '沿路步行看风景';
+  if (/自行车|单车|骑行/.test(m)) return '骑自行车沿路往前走';
+  if (/电瓶车/.test(m)) return '骑电瓶车沿路往前走';
+  if (/摩托/.test(m)) return '骑摩托车沿路往前走';
+  if (/^(?:普通)?自驾$/.test(m) || (m.includes('自驾') && !m.includes('房车'))) return '开车沿路往外看';
+  if (/房车/.test(m)) return '在房车车窗旁往外看';
+  if (/海景阳台房/.test(m)) return '站在客轮海景阳台房往外看';
+  if (/客轮内舱房|内舱/.test(m)) return '在客轮甲板往外看';
+  if (/主题远洋游轮|远洋游轮|游轮|客轮|轮船|渡轮|游船/.test(m)) return `在${m}甲板往外看`;
+  if (/飞机|航班|经济舱|公务舱|头等舱/.test(m)) return '坐在飞机舷窗边往外看';
+  if (/二等座|一等座|商务座|硬卧|软卧|高级软卧/.test(m)) return '在火车上往外看';
+  if (/卧铺大巴|航空座椅|普通座/.test(m)) return '在长途汽车上往外看';
+  return `在${m}上往外看`;
+}
+
+/** 在途小吃或小物近景的所处位置短语。 */
+function onRoadInPhrase(mode: string): string {
+  const m = String(mode ?? '').trim();
+  if (!m) return '在车上';
+  if (/步行/.test(m)) return '步行途中';
+  if (/自行车|单车|骑行/.test(m)) return '骑车途中';
+  if (/电瓶车/.test(m)) return '骑电瓶车途中';
+  if (/摩托/.test(m)) return '骑摩托途中';
+  if (/^(?:普通)?自驾$/.test(m) || (m.includes('自驾') && !m.includes('房车'))) return '开车途中';
+  if (/房车/.test(m)) return '房车里';
+  if (/海景阳台房/.test(m)) return '客轮海景阳台房里';
+  if (/客轮内舱房/.test(m)) return '客轮内舱房里';
+  if (/游轮|客轮|轮船|渡轮|游船/.test(m)) return `在${m}上`;
+  if (/飞机|航班|经济舱|公务舱|头等舱/.test(m)) return '飞机机舱里';
+  if (/二等座|一等座|商务座|硬卧|软卧|高级软卧/.test(m)) return '火车上';
+  if (/卧铺大巴|航空座椅|普通座/.test(m)) return '长途汽车上';
+  return `在${m}上`;
+}
+
+/** 区分前半程「出发地出发前往目的地途中」与后半程/缺省「前往目的地途中」。 */
+export function onRoadRoutePhrase(anchorCity: string, destCity?: string): string {
+  const a = String(anchorCity ?? '').trim();
+  const d = String(destCity ?? '').trim();
+  if (d && a && d !== a) return `${a}出发前往${d}途中`;
+  if (d || a) return `前往${d || a}途中`;
+  return '赶路途中';
+}
+
+/** 按在途慢旅行载具与昼夜状态生成窗口/甲板取景短语。 */
+export function onRoadScenePhrase(mode: string, city: string, night: boolean, destCity?: string): string {
+  const m = String(mode ?? '').trim() || '车';
+  const route = onRoadRoutePhrase(city, destCity);
+  if (/观光专列|冰川快车|东方快车/.test(m)) {
+    return night
+      ? `坐在${m}的弧形全景窗边往外看，车厢内暖光柔和，窗外是${city}一带暗蓝的远山与零星灯火`
+      : `坐在${m}的宽大弧形全景窗边往外看，${route}，窗外缓缓掠过雪山、森林或旷野地貌`;
+  }
+  if (/房车/.test(m)) {
+    const rv = m.includes('自驾') ? '房车' : m;
+    return night
+      ? `在${rv}露营停靠点往外看，营地暖灯微亮，上方是${city}一带安静的夜色与稀疏星光`
+      : `在${rv}车窗旁或沿途公路营地驻车往外看，${route}，可见公路与开阔旷野风景`;
+  }
+  if (/内河|河轮|峡谷游轮/.test(m)) {
+    return night
+      ? `站在${m}观景甲板往外看，江风微凉，${city}一带两岸山影与沿岸暖黄灯火倒映在江面上`
+      : `站在${m}观景甲板或江景窗边往外看，${route}，江水缓缓流动，两岸层叠山影与江岸风景铺开`;
+  }
+  const view = onRoadViewPhrase(m);
+  return night
+    ? `${view}，${route}的夜色`
+    : `${view}，${route}，窗外是${city}一带的田野、村庄和路`;
+}
+
+export function minimalLightPart(hour: number, sun: SceneSun): string {
+  if (sun.whiteNight) return '天没黑透';
+  const h = ((hour % 24) + 24) % 24;
+  if (!sun.daylit) {
+    if (sun.phase === 'afterglow') return h < 12 ? '清晨微曦' : '傍晚余晖';
+    if (sun.phase === 'blue') return h < 12 ? '清晨蓝调' : '傍晚蓝调';
+    if (sun.phase === 'twilight') return h < 12 ? '黎明前微光' : '入夜暮色';
+    return h >= 5 && h < 22 ? '夜晚' : '深夜';
+  }
+  if (sun.phase === 'golden') {
+    return h < 12 ? (sun.overcast ? '破晓天光' : '日出晨光') : (sun.overcast ? '日落天光' : '日落夕阳');
+  }
+  if (sun.phase === 'low') {
+    return h < 12 ? (sun.overcast ? '清晨天光' : '清晨低斜阳光') : (sun.overcast ? '傍晚前天光' : '午后偏晚斜阳');
+  }
+  if (!sun.overcast) {
+    if (h < 8) return '清晨明亮日光';
+    if (h < 11) return '上午充足日光';
+    if (h < 14) return '正午充足日光';
+    return '下午大白天充足日光';
+  }
+  if (h < 8) return '清晨白天';
+  if (h < 11) return '上午白天';
+  if (h < 14) return '正午白天';
+  return '下午白天';
+}
+
+/** 识别仅含「时段 + 地名」而无实际动作描述的排表原文，避免生图提示词无意义复读。 */
+export function isBareSpotDoing(doing: string, city: string, spot?: string): boolean {
+  const bare = doing
+    .replace(/^(?:清晨|早上|上午|中午|正午|午后|下午|傍晚|晚上|夜里)[，,、\s]*/, '')
+    .replace(/。+$/, '')
+    .trim();
+  if (!bare) return true;
+  const c = city.trim();
+  const s = (spot ?? '').trim();
+  if (bare === c) return true;
+  if (s && (bare === s || bare === `${c}${s}` || bare === `${c}的${s}`)) return true;
+  return false;
+}
+
+/**
+ * 极简模式 v2：适用于理解能力强的云端视觉/生图模型。
+ *
+ * 覆盖全部 6 种 subject 与 onRoad，剔除元指令、季节废话、画质自残词、高速行人与房评噪音；
+ * `describe` 上限放宽至 120 字，仅保留必要地名、题材、时间/天象与单句去字/去人约束。
  */
 function minimalPrompt(scene: PhotoScene): string {
   const raw = (scene.style ?? '').trim();
@@ -1722,45 +1981,83 @@ function minimalPrompt(scene: PhotoScene): string {
     ? (scene.spot.startsWith(scene.city) ? scene.spot : `${scene.city}${scene.spot}`)
     : scene.city;
 
+  const subject: PhotoSubject = scene.subject ?? (scene.view === 'sky' ? 'sky' : 'ground');
   const weather = (scene.weather ?? '').trim();
-  /*
-   * 极简版只留一个词说时间，但那个词**必须和太阳对得上**：
-   * 19 点的成都是夜里，不是「傍晚」。所以先用太阳判有没有日光，
-   * 再退回 `dayPart` 的粗分。
-   */
   const msun = sceneSun(scene);
-  const part = msun.whiteNight ? '天没黑透' : !msun.daylit ? '深夜' : dayPart(scene.hour);
-  const light = [weather, part].filter(Boolean).join('，');
+  const part = minimalLightPart(scene.hour, msun);
+  const brightDaylight = !msun.whiteNight && (msun.phase === 'noon' || msun.phase === 'day' || msun.phase === 'slant');
+  const dayGuard = brightDaylight && subject === 'food'
+    ? '窗外白天明亮、路灯未亮，屋里不开暖灯'
+    : '';
+  const light = [weather, part, dayGuard].filter(Boolean).join('，');
 
-  /*
-   * **景点锚点在这条路上要留着（2026-11-11 本机四张对照之后）。**
-   *
-   * 极简版最初连景点锚点一起砍掉，结果两极分化：
-   *
-   * | 地方 | 完整 131 字 | 纯极简 28 字 |
-   * |---|---|---|
-   * | 成都文殊院 | 木构青瓦的**街**（被「街巷两侧」带偏） | 大殿重檐 + 石阶 + 古树 = **寺院，对了** |
-   * | 泉州清净寺 | 花岗岩院墙 + **尖拱门洞** + 空阔石板地 | 燕尾脊 + 红砖 + 木构 = **中式庙宇，全错** |
-   *
-   * 差别在**模型认不认识这个地方**。文殊院它认识，一句地名就够，我补的
-   * 「街巷两侧是老房」反而把寺院说成了街。清净寺它不认识，只从「寺」字
-   * 认出个庙 —— 这时候锚点是唯一的信息来源，砍掉就只剩模型的瞎猜。
-   *
-   * 所以：**城市锚点砍（那是「一座城的平均长相」，最容易带偏），
-   * 景点锚点留（那是「这个地方到底什么样」的唯一事实）。**
-   * 没写景点锚点的（西街这类和城市同调的）就真的只发地名。
-   */
-  const own = spotLook(scene.cityId, scene.spot);
+  const describe = cleanPhotoText(scene.describe, 4, 120).replace(/。+$/, '');
+  const focus = cleanPhotoText(scene.focus, 2, 40).replace(/。+$/, '');
+  const rawDoing = cleanDoing(scene.doing).replace(/。+$/, '');
+  const doing = rawDoing && !isBareSpotDoing(rawDoing, scene.city, scene.spot) ? rawDoing : '';
+  const libHint = (scene.libraryHint ?? '').trim().replace(/。+$/, '');
 
-  const describe = (scene.describe ?? '').trim().replace(/。+$/, '');
-  const focus = (scene.focus ?? '').trim().replace(/。+$/, '');
+  let core = '';
+  const veh = (scene.mode ?? '').trim() || '车';
+  if (subject === 'sky') {
+    const nowCity = scene.cityId ? cityById(scene.cityId) : null;
+    const spotSetting = scene.spot ? spotProfile(scene.spot).setting : '';
+    const spotUrban = scene.spot
+      ? (spotSetting === 'urban' ? true : spotSetting === 'wild' ? false : null)
+      : true;
+    const skyInfo = skyOf(
+      scene.hour,
+      weather,
+      nowCity?.lat ?? 0,
+      scene.month ?? 0,
+      nowCity?.lon,
+      nowCity?.tz,
+      !scene.onRoad && spotUrban === true,
+      scene.day,
+    );
+    core = `${scene.city}上空，抬头看天，${skyInfo.told}。`;
+  } else if (subject === 'food') {
+    const dish = (scene.dish ?? '').trim();
+    const target = dish ? (scene.onRoad ? dish : `${scene.city}${dish}`) : `${scene.city}当地餐食`;
+    core = scene.onRoad
+      ? `${onRoadInPhrase(veh)}，${target}特写，${light}。`
+      : `${target}特写，摆在桌面上，${light}。`;
+  } else if (subject === 'street') {
+    core = `${place}街头巷景，${light}。`;
+  } else if (subject === 'detail') {
+    const item = scene.spot ? `${place}的一处旅途小物近景` : `${scene.city}旅途小物近景`;
+    core = scene.onRoad
+      ? `${onRoadInPhrase(veh)}，旅途小物近景，浅景深，${light}。`
+      : `${item}，浅景深，${light}。`;
+  } else if (subject === 'festival') {
+    core = `${place}当下时节街头氛围，${light}。`;
+  } else if (scene.onRoad) {
+    core = /观光专列|冰川快车|东方快车|房车|内河|河轮|峡谷游轮/.test(veh)
+      ? `${onRoadScenePhrase(veh, scene.city, !msun.daylit, scene.destCity)}，${light}。`
+      : `${onRoadViewPhrase(veh)}，${onRoadRoutePhrase(scene.city, scene.destCity)}，${light}。`;
+  } else {
+    const own = spotLook(scene.cityId, scene.spot);
+    core = own ? `${place}，${own}，${light}。` : `${place}，${light}。`;
+  }
+
+  const balloonAerial = subject === 'ground' && /热气球/.test(doing) && !/俯拍|吊篮/.test(describe)
+    ? '高空热气球吊篮俯拍视角，脚下地貌与晨雾辽阔展开。'
+    : '';
+  const doingLine = doing && subject !== 'sky' && !describe.includes(doing) ? `${doing}。${balloonAerial}` : balloonAerial;
+  const tail = cast
+    ? `画面里有一个人：${cast}。不要出现可读的文字。`
+    : scene.castFromRef
+      ? `${CAST_REF_LINE}不要出现可读的文字。`
+      : '没有人物，没有文字。';
 
   const parts = [
     lead,
     describe ? `${describe}。` : '',
     focus ? `这一张想这么拍：${focus}。` : '',
-    own ? `${place}，${own}，${light}。` : `${place}，${light}。`,
-    cast ? `画面里有一个人：${cast}。不要出现可读的文字。` : '没有人物，没有文字。',
+    core,
+    doingLine,
+    libHint ? `${libHint}。` : '',
+    tail,
   ];
   return parts.filter(Boolean).join('');
 }
@@ -1786,13 +2083,13 @@ export function sceneSun(scene: PhotoScene): SceneSun {
   const city = scene.cityId ? cityById(scene.cityId) : null;
   const lat = city?.lat ?? 0;
   const month = scene.month ?? 1;
-  const alt = sunAltitude(lat, month, scene.hour, city?.lon, city?.tz);
+  const alt = sunAltitude(lat, month, scene.hour, city?.lon, city?.tz, scene.day);
   /*
    * 午夜那一刻的高度决定「这一夜会不会黑透」。
    * 高纬夏天（漠河、圣彼得堡、柏林）午夜在 -16° 以上，天根本不会黑 ——
    * 这不是特例，是同一个公式在另一个时刻的取值。
    */
-  const altMid = sunAltitude(lat, month, 0, city?.lon, city?.tz);
+  const altMid = sunAltitude(lat, month, 0, city?.lon, city?.tz, scene.day);
   const phase = sunPhase(alt);
   const weather = String(scene.weather ?? '');
   /*
@@ -1820,11 +2117,7 @@ export function sceneSun(scene: PhotoScene): SceneSun {
 }
 
 export function photoPrompt(scene: PhotoScene): string {
-  /*
-   * 极简模式在分流之前拦一道（2026-11-11）。见 `minimalPrompt` 的注释。
-   * 抬头拍天和在路上不走这条 —— 那两个场景缺了事实就会变成编。
-   */
-  if (scene.minimal && !scene.onRoad && (scene.subject ?? scene.view) !== 'sky') {
+  if (scene.minimal) {
     return minimalPrompt(scene);
   }
   /*
@@ -1982,55 +2275,27 @@ export function photoPrompt(scene: PhotoScene): string {
    * 引号必须去掉：`画面里没有文字` 那句约束挡不住「」里的字，
    * 模型会把台词当店招画出来。超过 40 字的截断 —— 提示词不是叙事的地方。
    */
-  const doingNow = (() => {
-    const t = String(scene.doing ?? '').replace(/[「」『』“”"]/g, '').replace(/\s+/g, ' ').trim();
-    if (t.length < 4) return '';
-    return t.length > 40 ? `${t.slice(0, 40)}…` : t;
-  })();
+  const rawDoing = cleanDoing(scene.doing);
+  const doingNow = rawDoing && !isBareSpotDoing(rawDoing, scene.city, scene.spot) ? rawDoing : '';
   const withDoing = (base: string): string => {
     if (!doingNow) return base;
     const at = hardAnchorAt(base);
-    const line = `正在发生的事：${doingNow.replace(/。+$/, '')}。`;
+    const balloonAerial = subject === 'ground' && /热气球/.test(doingNow) && !/俯拍|吊篮/.test(describeNow)
+      ? '高空热气球吊篮俯拍视角，脚下地貌与晨雾辽阔展开。'
+      : '';
+    const line = `正在发生的事：${doingNow.replace(/。+$/, '')}。${balloonAerial}`;
     return at < 0 ? `${base}${line}` : base.slice(0, at) + line + base.slice(at);
   };
-  /*
-   * 她自己补的那一句（2026-11-09）。
-   *
-   * 清洗规则跟 `doingNow` 一模一样，理由也一样：引号会被模型当招牌画出来，
-   * 超长的描述会把这一格变成叙事。区别只有长度门槛 —— `doing` 写的是**发生的事**，
-   * 四五个字才成句；`focus` 是**取景的补充**，「靠后坐」三个字就有用。
-   */
-  const focusNow = (() => {
-    const t = String(scene.focus ?? '').replace(/[「」『』“”"]/g, '').replace(/\s+/g, ' ').trim();
-    if (t.length < 2) return '';
-    return t.length > 40 ? `${t.slice(0, 40)}…` : t;
-  })();
-  /*
-   * **插在硬约束前面，不能追加到末尾。**
-   *
-   * 各条模板的最后一句都是「没有人物 / 没有文字」这类硬约束 ——
-   * 模型对最后一句最敏感，把它挤到中间等于削弱它。
-   *
-   * 锚点要按优先级找：题材模板里有 `NO_PEOPLE`，而风景那条（ground）**没有这个常量**，
-   * 它的末尾是「没有文字，没有水印，没有边框。」。第一版只找了 `NO_PEOPLE`，
-   * 风景照就落到了最后一句后面 —— 测出来的正是这个。
-   */
+  const libHintNow = (scene.libraryHint ?? '').trim().replace(/。+$/, '');
+  const withLibraryHint = (base: string): string => {
+    if (!libHintNow) return base;
+    const at = hardAnchorAt(base);
+    const line = `${libHintNow}。`;
+    return at < 0 ? `${base}${line}` : base.slice(0, at) + line + base.slice(at);
+  };
+  const focusNow = cleanPhotoText(scene.focus, 2, 40);
   const TAIL_RULE = '没有文字，没有水印，没有边框。';
-  /*
-   * 她自己写的那一句（2026-11-10）。清洗规则同 `focus`，长度放宽到 60 ——
-   * 「看到什么」比「怎么拍」需要更多字：一个画面往往得点两样东西
-   * （灯、猫、谁在看谁），40 字写不下。
-   *
-   * 上限定在 60 而不是无限：再长就变成她在写小说，事实层会被淹掉。
-   */
-  const describeNow = (() => {
-    const t = String(scene.describe ?? '')
-      .replace(/[「」『』“”"]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (t.length < 4) return '';
-    return t.length > 60 ? `${t.slice(0, 60)}…` : t;
-  })();
+  const describeNow = cleanPhotoText(scene.describe, 4, 120);
 
   const withFocus = (base: string): string => {
     if (!focusNow) return base;
@@ -2070,13 +2335,13 @@ export function photoPrompt(scene: PhotoScene): string {
    * 现在六个题材共用同一条规则：**她写的画面紧跟在标题句之后**（人的意图优先），
    * 再是形制、天、光、季节、机位、硬约束。
    */
-  if (subject === 'food') return withDescribe(withFocus(foodPrompt(scene)));
+  if (subject === 'food') return withDescribe(withFocus(withLibraryHint(foodPrompt(scene))));
   if (subject === 'street') {
-    return withDescribe(withFocus(withDoing(withSeason(streetPrompt(scene)))));
+    return withDescribe(withFocus(withLibraryHint(withDoing(withSeason(streetPrompt(scene))))));
   }
-  if (subject === 'festival') return withDescribe(withFocus(festivalPrompt(scene)));
+  if (subject === 'festival') return withDescribe(withFocus(withLibraryHint(festivalPrompt(scene))));
   if (subject === 'detail') {
-    return withDescribe(withFocus(withDoing(withSeason(detailPrompt(scene)))));
+    return withDescribe(withFocus(withLibraryHint(withDoing(withSeason(detailPrompt(scene))))));
   }
 
   /*
@@ -2138,17 +2403,9 @@ export function photoPrompt(scene: PhotoScene): string {
     : scene.onRoad
       /*
        * 路上的画面要说清「往外看」，不说模型就画一座城。
-       * 带上交通方式是因为火车窗、汽车窗、机翼底下完全不是一回事。
+       * 带上交通方式是因为观光专列全景窗、房车营地窗、内河游轮甲板与普通火车飞机完全不是一回事。
        */
-      /*
-       * **夜里不说「田野、村庄和路」。**（2026-11-10 第三轮）
-       *
-       * 说了模型就得把这句画出来 —— 于是田永远是亮的、能看出绿的黄的。
-       * 半夜在车窗里其实认不出那是田还是荒地，只认得出几个亮点。
-       */
-      ? (night
-          ? `在${scene.mode ?? '车'}上往外看的窗外，${scene.city}一带的夜色`
-          : `在${scene.mode ?? '车'}上往外看的风景，${scene.city}一带的田野、村庄和路`)
+      ? onRoadScenePhrase(scene.mode ?? '车', scene.city, night, scene.destCity)
       /*
        * **有具体景点时，景点是画面主体，城市级描述退到「周围」（2026-11-11）。**
        *
@@ -2278,6 +2535,7 @@ export function photoPrompt(scene: PhotoScene): string {
       : lightLine({
         phase: sun.phase, overcast: sun.overcast, precip: sun.precip,
         indoor: false, whiteNight: sun.whiteNight, urban,
+        morning: ((scene.hour % 24) + 24) % 24 < 12,
       });
   /** 天空那一句。特写没有天，抬头那张由 `skyOf` 说 —— 这里只管「地面以上的颜色」。 */
   /*
@@ -2318,7 +2576,7 @@ export function photoPrompt(scene: PhotoScene): string {
    * 「一张真实旅行照片：」+「胶片质感，自然光」把 `anime style` 压过去了。
    * 风格是跟着人物走的，人物说了算，不该再被这几句拽回来。
    */
-  const realism = !cast && !custom && !bare;
+  const realism = !cast && !scene.castFromRef && !custom && !bare;
   const lead = bare ? '' : custom ? `${raw}：` : realism ? '一张真实旅行照片：' : '';
 
   /*
@@ -2332,7 +2590,7 @@ export function photoPrompt(scene: PhotoScene): string {
    */
   const skyInfo = sky
     ? skyOf(scene.hour, scene.weather ?? '', latNow, scene.month ?? 0,
-        nowCity?.lon, nowCity?.tz, !scene.onRoad && spotUrban === true)
+        nowCity?.lon, nowCity?.tz, !scene.onRoad && spotUrban === true, scene.day)
     : null;
 
   /*
@@ -2408,8 +2666,13 @@ export function photoPrompt(scene: PhotoScene): string {
      */
     sun.precip && !spotIndoor ? `${weatherLine(sun.precip, sun.phase)}。` : '',
     /* 她正在做的事（2026-11-08）。先定场景，再说人。 */
-    doingNow ? `正在发生的事：${doingNow.replace(/。+$/, '')}。` : '',
-    cast ? `画面里有一个人：${cast}。` : '',
+    doingNow
+      ? `正在发生的事：${doingNow.replace(/。+$/, '')}。${subject === 'ground' && /热气球/.test(doingNow) && !/俯拍|吊篮/.test(describeNow) ? '高空热气球吊篮俯拍视角，脚下地貌与晨雾辽阔展开。' : ''}`
+      : '',
+    cast ? `${CAST_ONE}${cast}。` : '',
+    /* 服装不锁（2026-11-20）：理由见 `CAST_REF_LINE`。 */
+    scene.castFromRef ? CAST_REF_LINE : '',
+    libHintNow && !sky ? `${libHintNow}。` : '',
     skyInfo ? `头顶：${skyInfo.told}。` : '',
     /*
      * 「一道山脊剪影」原来是写死的 —— 成都是平原，画出来凭空长出一道山。
@@ -2430,49 +2693,23 @@ export function photoPrompt(scene: PhotoScene): string {
      *
      * 有天气数据时，画面该由天气决定，体感只是她的感受；没有天气才退到体感。
      */
-    scene.feel
-      ? `${String(scene.feel).replace(/[。．.！!？?，,；;、\s]+$/, '')}，`
-        + (scene.weather ? '这是她的体感，画面里的天气以上面那句为准。' : '画面能看出这一点。')
-      : '',
-    /*
-     * 机位压短（2026-11-11）。「视角自然随意，略微不完美，有生活感」十七个字，
-     * 对模型只有「不要摆拍」这一个意思，五个字够。
-     */
+    (() => {
+      const f = String(scene.feel ?? '').replace(/[。．.！!？?，,；;、\s]+$/, '').trim();
+      if (!f || /不冷不热|没什么特别/.test(f)) return '';
+      if (scene.weather) return '';
+      return `${f}。`;
+    })(),
     realism ? '随手拍。' : '',
     realism
-      /*
-       * **尾句不再出现「自然光」。**（2026-11-12）
-       *
-       * 「自然光」是个总体判断词，权重又排在最后，会把前面算出来的
-       * 深夜、黄昏、蓝调全部推翻。现在只留质感。
-       *
-       * **拍了星的那张不能写「手机夜拍、噪点明显」**（2026-11-15）。
-       * 同一段前面刚说「满天星，银河斜过天顶」，末尾却说手持噪点、暗部没细节 ——
-       * 银河会被糊成一片灰。长曝是星空唯一拍得出来的方式。
-       */
       ? (sky && skyInfo?.stars
           ? '三脚架长曝，星点很实，暗部干净。'
           : sun.whiteNight
             ? '胶片颗粒，光偏白，暗部还看得清。'
-            : sun.daylit ? '胶片颗粒，轻微过曝。' : '手机夜拍，噪点明显，暗部没有细节。')
+            : sun.daylit ? '胶片颗粒，轻微过曝。' : '手机夜拍，暗部收敛。')
       : '',
-    // 有人和没人，这两句不能并存 —— 同一段提示词里既说有人又说没人，出图会飘。
-    /*
-     * 风景照也留人气 —— 一个人都没有的古城是置景，不是有人住的地方。
-     * 但**拍天那张不能有人**：镜头朝天，画面里只有天和地平线一道轮廓。
-     */
-    cast ? '画面里只有这一个人，不要出现其他人。'
-      : sky ? `${NO_PEOPLE}。`
-      /*
-       * 展厅里的人叫观众，不叫行人（2026-11-15）。
-       * 「远处散着几个很小的行人」是在街上说的 —— 套进展厅，模型会顺手给展柜配一条街。
-       */
+    (cast || scene.castFromRef) ? CAST_ONLY
+      : (sky || scene.onRoad) ? `${NO_PEOPLE}。`
       : spotIndoor ? '远处有几个观众，背对着镜头，看不清脸。'
-      /*
-       * **试过给 `wild` 也配「没有人」，被 `photo-subject` 打了回来**：
-       * 婺源的江岭判成 mountain / wild，可那是有人住的梯田村。
-       * 「不在市区」推不出「没有人」，这条判据撑不住 —— 宁可留着人气。
-       */
       : `${FAR_PEOPLE}。`,
     '没有文字，没有水印，没有边框。',
   ];
@@ -2503,6 +2740,7 @@ export function skyOf(
    * 「拍到了星空」—— 那是**两头都在撒谎**：图上没有，话里说有。
    */
   urban = false,
+  day?: number,
 ): SkyView {
   const h = ((hour % 24) + 24) % 24;
   const m = month > 0 ? month : 1;
@@ -2513,9 +2751,9 @@ export function skyOf(
    * 「正午太阳上不上得来」问的是正午。极昼、极夜、白夜这三种现象
    * 都是这两个边界值的结果，不需要再单独列纬度表。
    */
-  const altNow = sunAltitude(lat, m, h, lon, tz);
-  const altNoon = sunAltitude(lat, m, 12, lon, tz);
-  const altMid = sunAltitude(lat, m, 0, lon, tz);
+  const altNow = sunAltitude(lat, m, h, lon, tz, day);
+  const altNoon = sunAltitude(lat, m, 12, lon, tz, day);
+  const altMid = sunAltitude(lat, m, 0, lon, tz, day);
 
   /*
    * 云分两档，别一刀切。
@@ -2616,19 +2854,8 @@ export function photoTitle(
    * 这里只做**命名**，不做推断：不写菜名（菜名在 `pickFood` 里按城市和时段挑，
    * 这一层拿不到，硬写就得编），不写天晴还是下雨，不写画里有什么。
    */
+  const isLodgingSpot = Boolean(spot && spotProfile(spot).kind === 'lodging');
   if (subject === 'food') {
-    /*
-     * 按时刻分几顿，不细分——她是人，不会说「下午茶用了 47 分钟」。
-     *
-     * **凌晨不能叫早饭**（2026-11-13，mrlin97 在 Discussion #586 实测）：
-     * 当地 01:06 拍 subject=food，回执写「成都的早饭，当地 1 点」。
-     * 原来第一档是 `hour < 10 ? '早饭'`，把 0–10 点整段吞了进去。
-     * 图没错，错的是这两个字 —— 凌晨一点不可能是早饭。
-     *
-     * 分档改成：0–5 宵夜、5–10 早饭、10–15 午饭、15–17 晌午、17–21 晚饭、21–24 宵夜。
-     * 顺带把钟点归一：调用方给的是当地小时，正常不会越界，但 `photoTitle` 是纯函数，
-     * 别人拿 25 或 -1 来调也得给个说得通的词（天空那支本来就是这么处理的）。
-     */
     const h = ((hour % 24) + 24) % 24;
     const meal = h < 5 ? '宵夜'
       : h < 10 ? '早饭'
@@ -2636,9 +2863,10 @@ export function photoTitle(
       : h < 17 ? '晌午的饭'
       : h < 21 ? '晚饭'
       : '宵夜';
-    return `${spot || city}的${meal}`;
+    const place = (isLodgingSpot && h >= 9 && h < 21) ? city : (spot || city);
+    return `${place}的${meal}`;
   }
-  if (subject === 'street') return `${spot || city}的街`;
+  if (subject === 'street') return `${isLodgingSpot ? city : (spot || city)}的街`;
   if (subject === 'detail') return `${spot || city}的一处细节`;
   /* 时节，不是节气——节气是日历上那一天，她这会儿看到的是这一段。 */
   if (subject === 'festival') return `${spot || city}的这个时节`;
@@ -2657,6 +2885,9 @@ export function photoTitle(
       : h < 19 ? '晚霞'
       : '暮色';
     return `${spot || city}的${part}`;
+  }
+  if (isLodgingSpot && spot) {
+    return spot.startsWith(city) ? spot : `${city}${spot}`;
   }
   const part =
     hour < 9 ? '清晨'
@@ -2712,7 +2943,7 @@ export function photoTitle(
  * 后者会让画面横向拉长，构图整个变了。
  */
 export function nearestSize(errText: string, want: string): string | null {
-  const tail = /must be one of[：:]\s*([\s\S]+)/i.exec(errText)?.[1] ?? '';
+  const tail = /must be one of(?:[：:]|\s)+([\s\S]+)/i.exec(errText)?.[1] ?? '';
   const cands = [...tail.matchAll(/(\d{2,5})\s*[x×*]\s*(\d{2,5})/gi)].map((m) => `${m[1]}x${m[2]}`);
   if (!cands.length) return null;
 
@@ -2776,25 +3007,165 @@ async function modelNameHint(base: string, key: string, want: string): Promise<s
   }
 }
 
-export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {  const base = req.api.trim().replace(/\/+$/, '');
+/** 将超时与可选外部取消信号合并为单个 AbortSignal。 */
+function combineAbortSignals(timeoutMs: number, external?: AbortSignal): AbortSignal {
+  const to = AbortSignal.timeout(timeoutMs);
+  return external ? AbortSignal.any([to, external]) : to;
+}
+
+/** 从生图响应 JSON 提取真实 usage（缺失则返回 undefined）。 */
+function extractImageUsage(payload: unknown): PhotoBytes['usage'] | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const u = (payload as { usage?: unknown }).usage;
+  if (!u || typeof u !== 'object') return undefined;
+  const r = u as Record<string, unknown>;
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  const promptTokens = num(r.input_tokens ?? r.prompt_tokens);
+  const completionTokens = num(r.output_tokens ?? r.completion_tokens ?? r.total_tokens);
+  const cacheHitTokens = num(
+    (r.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens
+    ?? (r.input_tokens_details as Record<string, unknown> | undefined)?.cached_tokens,
+  );
+  if (promptTokens === 0 && completionTokens === 0) return undefined;
+  return {
+    promptTokens,
+    completionTokens,
+    cacheHitTokens,
+    cacheMissTokens: Math.max(0, promptTokens - cacheHitTokens),
+  };
+}
+
+/**
+ * 千问（百炼 / Token Plan）的接口路径。**它的 `base` 只到域名**，不像 OpenAI
+ * 那一支填到 `/v1`。
+ */
+const QWEN_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
+/** 千问没填模型时用它（官方同步图像生成的默认示例模型）。 */
+const QWEN_MODEL = 'qwen-image-3.0-pro';
+/** Gemini 原生图像生成默认模型。 */
+const GEMINI_MODEL = 'gemini-2.5-flash-image';
+
+const GEMINI_ASPECT_RATIOS: ReadonlyArray<readonly [string, number]> = [
+  ['1:1', 1],
+  ['16:9', 16 / 9],
+  ['9:16', 9 / 16],
+  ['4:3', 4 / 3],
+  ['3:4', 3 / 4],
+  ['3:2', 3 / 2],
+  ['2:3', 2 / 3],
+  ['5:4', 5 / 4],
+  ['4:5', 4 / 5],
+  ['21:9', 21 / 9],
+];
+
+/** 将 `宽x高` 或 `宽:高` 映射为 Gemini `imageConfig.aspectRatio` 支持的最近比例。 */
+export function geminiAspectRatioOf(size: string | undefined): string {
+  const s = (size ?? '').trim();
+  if (!s) return '1:1';
+  const ratioMatch = /^(\d{1,2})\s*:\s*(\d{1,2})$/.exec(s);
+  if (ratioMatch) {
+    const exact = `${Number(ratioMatch[1])}:${Number(ratioMatch[2])}`;
+    if (GEMINI_ASPECT_RATIOS.some(([k]) => k === exact)) return exact;
+  }
+  const wh = /^(\d{2,5})\s*[x×*]\s*(\d{2,5})$/i.exec(s);
+  if (!wh) return '1:1';
+  const w = Number(wh[1]);
+  const h = Number(wh[2]);
+  if (!(w > 0 && h > 0)) return '1:1';
+  const target = w / h;
+  let best = '1:1';
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const [label, r] of GEMINI_ASPECT_RATIOS) {
+    const diff = Math.abs(Math.log(target / r));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = label;
+    }
+  }
+  return best;
+}
+
+function buildGeminiGenerateUrl(base: string, model: string): string {
+  if (/:generateContent$/i.test(base)) return base;
+  const cleanModel = model.replace(/^models\//i, '').trim() || GEMINI_MODEL;
+  const encoded = encodeURIComponent(cleanModel);
+  if (/\/v1(beta)?$/i.test(base)) return `${base}/models/${encoded}:generateContent`;
+  return `${base}/v1beta/models/${encoded}:generateContent`;
+}
+
+function parseDataUriInline(dataUri: string): { mimeType: string; data: string } | null {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUri);
+  if (!m) return null;
+  return { mimeType: m[1].toLowerCase(), data: m[2] };
+}
+
+export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {
+  if (req.signal?.aborted) throw new Error('生图已取消');
+  const base = req.api.trim().replace(/\/+$/, '');
   if (!base) throw new Error('生图接口没填');
 
-  const url = `${base}/images/generations`;
+  /*
+   * 千问那一支（2026-11-23）。
+   *
+   * 三处都不一样，所以不是「换个地址」能解决的：
+   *   路径   `/images/generations`  →  `/api/v1/services/aigc/multimodal-generation/generation`
+   *   请求体 `{model, prompt, size}` →  `{model, input:{messages:[…]}, parameters:{size:"1024*1024"}}`
+   *   返回   `data[0].b64_json/url`  →  `output.choices[0].message.content[0].image`
+   *
+   * 有人会把整条接口地址粘进「地址」那一栏 —— 认出来就直接用，免得再拼一层 404。
+   */
+const isGptImageModel = (model: string): boolean => /^(gpt-image|chatgpt-image)/i.test(model.trim());
+
+const isOpenAiEditsBackend = (api: string, model: string, isQwen: boolean): boolean => {
+  if (isQwen) return false;
+  const host = api.toLowerCase();
+  const mdl = model.trim();
+  if (/volces\.com|ark\.cn-beijing/.test(host) || /doubao-seedream|seedream/i.test(mdl)) return false;
+  return isGptImageModel(mdl) || (/api\.openai\.com/.test(host) && !/dall-e/i.test(mdl));
+};
+
+function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: string } | null {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUri);
+  if (!m) return null;
+  const mime = m[1].toLowerCase();
+  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+  const buf = Buffer.from(m[2], 'base64');
+  return { blob: new Blob([buf], { type: mime }), filename: `ref-${idx + 1}.${ext}` };
+}
+
+  const isQwen = /^qwen/i.test(req.protocol ?? '');
+  const isGemini = /^gemini/i.test(req.protocol ?? '');
+  const explicitModel = req.model?.trim() ?? '';
+  const modelName = explicitModel || (isQwen ? QWEN_MODEL : (isGemini ? GEMINI_MODEL : PHOTO_MODEL));
+  const url = isQwen
+    ? (/multimodal-generation\/generation$/.test(base) ? base : `${base}${QWEN_PATH}`)
+    : (isGemini ? buildGeminiGenerateUrl(base, modelName) : `${base}/images/generations`);
+
   const body: Record<string, unknown> = {
-    model: req.model?.trim() || PHOTO_MODEL,
+    model: modelName,
     prompt: req.prompt,
-    /*
-     * `n` 不写在 body 里，改由 `withN` 控制（2026-11-14）。
-     *
-     * 火山方舟的图片接口**根本没有 n 这个参数**（只有 `sequential_image_generation`），
-     * 而豆包是这次新接的一条路。我们只出一张，本来就不必发它 ——
-     * 但有些中转服务要求这个字段，所以默认照发、400 时摘掉。
-     */
-    // 有的服务只认 response_format，有的根本不认这个字段（认不认都不会报错）。
     response_format: 'b64_json',
   };
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (req.key.trim()) headers.authorization = `Bearer ${req.key.trim()}`;
+  /*
+   * 参考图。只收 data URI —— 传路径或 URL 的服务端行为各不相同，
+   * 而这里的图全来自本机文件，直传 base64 最不容易出岔子。
+   *
+   * 千问（`qwen-image-3.0-pro` 等生成/编辑一体模型）直接在 `input.messages[0].content`
+   * 数组里并列传 `{"image": dataUri}`（最多 3 张）与 `{"text": prompt}`。
+   * Gemini 原生协议在 `contents[0].parts` 中以 `inlineData` 携带参考图（最多 6 张）。
+   * OpenAI GPT 图像模型（`gpt-image-*` / `chatgpt-image-*`）改走 `POST /images/edits` multipart FormData；
+   * 若遇到不支持图生图的中转站/老模型报 400/404，自动去掉 `image` 重发纯文生图并标记 `refsDropped`。
+   */
+  const refs = (req.refs ?? []).filter((u) => typeof u === 'string' && u.startsWith('data:image/'));
+  const useOpenAiEdits = refs.length > 0 && !isGemini && isOpenAiEditsBackend(base, explicitModel, isQwen);
+  let withRefs = refs.length > 0;
+  if (withRefs && !isQwen && !isGemini && !useOpenAiEdits) body.image = refs;
+  const authHeaders: Record<string, string> = {};
+  if (req.key.trim()) {
+    if (isGemini) authHeaders['x-goog-api-key'] = req.key.trim();
+    else authHeaders.authorization = `Bearer ${req.key.trim()}`;
+  }
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...authHeaders };
   const timeout = req.timeoutMs ?? PHOTO_TIMEOUT_MS;
 
   const send = (payload: Record<string, unknown>): Promise<Response> =>
@@ -2802,84 +3173,171 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {  cons
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeout),
+      signal: combineAbortSignals(timeout, req.signal),
     });
 
   const wantSize = req.size?.trim() || PHOTO_SIZE;
-  /*
-   * 实际发出去的尺寸。可能被下面的重试改掉 —— 有些模型只认固定枚举
-   * （见 `nearestSize` 的注释），换成一个同样比例、它认的值。
-   */
   let sizeValue = wantSize;
 
-  /*
-   * 尺寸怎么写、要不要 `response_format`，各家不同。用三个开关描述「这一版请求长什么样」，
-   * 每次 400 只改一个 —— 改哪一个是**看错误文本**决定的，不是按顺序瞎试。
-   */
   let sizeField: 'size' | 'image_size' | null = 'size';
   let withFormat = true;
   /** 发不发 `n`。方舟不认，服务商报 400 时摘掉。 */
   let withN = true;
-  /*
-   * 默认请求「不要水印」。
-   *
-   * 2026-11-01 实测：硅基流动的免费模型（Kolors）默认在右下角烧一个「AI 生成」，
-   * 提示词里写「没有水印」没用 —— 那是平台加的，不是模型画的。
-   * 这一句是参数，不是描述。不认识这个字段的服务会 400，那就按阶梯去掉。
-   */
   let withWatermark = true;
+  /** 千问的尺寸在 `parameters.size` 里，格式是 `宽*高`（星号）。被拒就不带。 */
+  let withQwenSize = true;
+  /** Gemini 原生图像比例 `generationConfig.imageConfig.aspectRatio`；旧模型/旧中转拒收时自动剥掉重试。 */
+  let withGeminiAspect = true;
   const build = (): Record<string, unknown> => {
+    if (isGemini) {
+      const parts: Record<string, unknown>[] = [];
+      if (withRefs) {
+        for (const u of refs.slice(0, 6)) {
+          const inline = parseDataUriInline(u);
+          if (inline) parts.push({ inlineData: inline });
+        }
+      }
+      parts.push({ text: req.prompt });
+      const generationConfig: Record<string, unknown> = {
+        responseModalities: ['TEXT', 'IMAGE'],
+      };
+      if (withGeminiAspect) {
+        generationConfig.imageConfig = { aspectRatio: geminiAspectRatioOf(sizeValue) };
+      }
+      return {
+        contents: [{ role: 'user', parts }],
+        generationConfig,
+      };
+    }
+    if (isQwen) {
+      const parameters: Record<string, unknown> = {};
+      if (withQwenSize) parameters.size = sizeValue.replace(/[×xX]/g, '*');
+      const content: Record<string, unknown>[] = withRefs
+        ? [...refs.slice(0, 3).map((u) => ({ image: u })), { text: req.prompt }]
+        : [{ text: req.prompt }];
+      const payload: Record<string, unknown> = {
+        model: modelName,
+        input: { messages: [{ role: 'user', content }] },
+      };
+      /* 空对象也发出去会让一部分网关报参数错，没参数就整段不带。 */
+      if (Object.keys(parameters).length) payload.parameters = parameters;
+      return payload;
+    }
     const payload: Record<string, unknown> = { ...body };
     if (withN) payload.n = 1;
     if (!withFormat) delete payload.response_format;
+    if (!withRefs) delete payload.image;
     if (withWatermark) payload.watermark = false;
     if (sizeField) payload[sizeField] = sizeValue;
     return payload;
   };
 
-  let res: Response;
+  const sendEdits = (): Promise<Response> => {
+    const editsBase = base.replace(/\/images\/(generations|edits)$/i, '');
+    const editsUrl = `${editsBase}/images/edits`;
+    const fd = new FormData();
+    fd.append('model', modelName);
+    fd.append('prompt', req.prompt);
+    if (withN) fd.append('n', '1');
+    if (sizeField) fd.append('size', sizeValue);
+    const blobs = refs.slice(0, 4)
+      .map((u, idx) => dataUriToBlob(u, idx))
+      .filter((x): x is { blob: Blob; filename: string } => x !== null);
+    if (blobs.length === 1) {
+      fd.append('image', blobs[0].blob, blobs[0].filename);
+    } else {
+      for (const b of blobs) fd.append('image[]', b.blob, b.filename);
+    }
+    return fetch(editsUrl, {
+      method: 'POST',
+      headers: authHeaders,
+      body: fd,
+      signal: combineAbortSignals(timeout, req.signal),
+    });
+  };
+
+  let res: Response | null = null;
   try {
-    res = await send(build());
-    /*
-     * 最多再试两次。不追组合爆炸：真要两种字段一起被挑，让它报错进日志，
-     * 比连发五六次把人家的限速打满强 —— 这个功能一天最多一张，不值得为它烧配额。
-     */
-    for (let i = 0; i < 3 && res.status === 400; i++) {
-      const peek = (await res.clone().text()).slice(0, 400);
-      const before = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}`;
-      if (/image_size/i.test(peek) && sizeField !== 'image_size') {
-        // 硅基流动、阿里百炼那一支：只认 image_size，传 size 直接拒
-        sizeField = 'image_size';
-      } else if (sizeField && /must be one of/i.test(peek)) {
-        /*
-         * 字段名对了、**值**不在它认的枚举里。2026-11-04 MOSS-Image 就是这样：
-         *
-         *   image_size must be one of: 1024x1024 (1:1), 832x1216 (2:3), 1216x832 (3:2),
-         *   896x1152 (3:4), 1152x896 (4:3), 768x1344 (9:16), 1344x768 (16:9), 1568x672 (21:9)
-         *
-         * 而配置里填的是 1664x928（Qwen-Image 的规格）。每个模型的枚举都不一样，
-         * 让用户挨个记是不现实的 —— **错误信息里已经把候选列出来了**，直接挑一个。
-         */
-        const alt = nearestSize(peek, sizeValue);
-        if (alt) sizeValue = alt;
-        else sizeField = null;   // 连候选都解析不出来，只能退回默认尺寸
-      } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
-        /* 不认 `n` 的服务（火山方舟就是）：摘掉，反正只要一张。 */
-        withN = false;
-      } else if (/response_format/i.test(peek) && withFormat) {
-        // 不认识这个字段的服务：去掉它，回头看 data[0].url 也能取图
-        withFormat = false;
-      } else if (/watermark|水印/i.test(peek) && withWatermark) {
-        // 不认识这个字段的服务：去掉，把那一点点水印忍了
-        withWatermark = false;
-      } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
-        // 尺寸值本身它不收：什么尺寸都不带，让它用自己的默认值
-        sizeField = null;
+    if (useOpenAiEdits) {
+      res = await sendEdits();
+      for (let i = 0; i < 2 && res.status === 400; i++) {
+        const peek = (await res.clone().text()).slice(0, 400);
+        const before = `${sizeField}|${withN}|${sizeValue}`;
+        if (sizeField && /must be one of/i.test(peek)) {
+          const alt = nearestSize(peek, sizeValue);
+          if (alt) sizeValue = alt;
+          else sizeField = null;
+        } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
+          withN = false;
+        } else if (/(^|[^a-z])size([^a-z]|$)|尺寸|分辨率/i.test(peek) && sizeField !== null) {
+          sizeField = null;
+        }
+        if (`${sizeField}|${withN}|${sizeValue}` === before) break;
+        res = await sendEdits();
       }
-      if (`${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}` === before) break;   // 认不出该改什么，别乱试
+      if (!res.ok && (res.status === 400 || res.status === 404)) {
+        withRefs = false;
+        sizeField = 'size';
+        sizeValue = wantSize;
+        withN = true;
+        res = null;
+      }
+    }
+    if (!res) {
       res = await send(build());
+      /*
+       * 最多再试两次。不追组合爆炸：真要两种字段一起被挑，让它报错进日志，
+       * 比连发五六次把人家的限速打满强 —— 这个功能一天最多一张，不值得为它烧配额。
+       */
+      for (let i = 0; i < 3 && res.status === 400; i++) {
+        const peek = (await res.clone().text()).slice(0, 400);
+        const before = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}|${withGeminiAspect}`;
+        if (isGemini) {
+          if (withGeminiAspect && /imageConfig|image_config|aspectRatio|aspect_ratio|unknown name|invalid json|generationConfig/i.test(peek)) {
+            withGeminiAspect = false;
+          } else if (withRefs) {
+            withRefs = false;
+          } else if (withGeminiAspect) {
+            withGeminiAspect = false;
+          }
+        } else if (isQwen) {
+          if (withQwenSize && /must be one of/i.test(peek)) {
+            const alt = nearestSize(peek, sizeValue);
+            if (alt) sizeValue = alt;
+            else withQwenSize = false;
+          } else if (withQwenSize && /size|尺寸|分辨率|像素|resolution/i.test(peek)) {
+            withQwenSize = false;
+          } else if (
+            withRefs
+            && /image|refer|multimodal|编辑|图片|参考/i.test(peek)
+            && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)
+          ) {
+            withRefs = false;
+          }
+        } else if (/image_size/i.test(peek) && sizeField !== 'image_size') {
+          sizeField = 'image_size';
+        } else if (sizeField && /must be one of/i.test(peek)) {
+          const alt = nearestSize(peek, sizeValue);
+          if (alt) sizeValue = alt;
+          else sizeField = null;
+        } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
+          withN = false;
+        } else if (/response_format/i.test(peek) && withFormat) {
+          withFormat = false;
+        } else if (withRefs && /image/i.test(peek)
+          && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)) {
+          withRefs = false;
+        } else if (/watermark|水印/i.test(peek) && withWatermark) {
+          withWatermark = false;
+        } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
+          sizeField = null;
+        }
+        if (`${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}|${withGeminiAspect}` === before) break;
+        res = await send(build());
+      }
     }
   } catch (e) {
+    if (req.signal?.aborted) throw new Error('生图已取消');
     const name = e instanceof Error ? e.name : 'Error';
     throw new Error(name === 'TimeoutError' ? '超时了' : `连不上服务（${name}）`);
   }
@@ -2898,9 +3356,24 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {  cons
      * 然后一个个试。既然是模型名的问题，就把**能用的名字列出来**，
      * 再按他填的那截做一次模糊匹配，直接指到该填哪一个。
      */
-    if (/model.*(not exist|not found|does not)/i.test(detail)) {
+    if (/model.*(not exist|not found|does not)/i.test(detail) && !isQwen && !isGemini) {
       const hint = await modelNameHint(base, req.key, req.model ?? '');
       if (hint) throw new Error(hint);
+    }
+    /*
+     * 千问 404 几乎只有一个原因：地址填多了或填少了。
+     *
+     * 它的接口是 `{域名}/api/v1/services/aigc/multimodal-generation/generation`，
+     * 而「地址」那一栏要填的是**域名**。有人会照别家的习惯填到 `/v1`，
+     * 也有人把整条接口地址贴进来 —— 后者已经被认出来直接用，
+     * 前者就会 404，而错误文本里只有一句 not found，看不出该填到哪儿。
+     */
+    if (isQwen && res.status === 404) {
+      throw new Error(
+        '服务返回 HTTP 404：千问的「服务地址」只填域名 —— '
+        + '百炼填 https://dashscope.aliyuncs.com，Token Plan 填 https://token-plan.maas.qianwenaiapi.com；'
+        + '后面那段 /api/v1/services/aigc/multimodal-generation/generation 由程序自己补，别写进地址栏。',
+      );
     }
     throw new Error(`服务返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
   }
@@ -2923,44 +3396,49 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {  cons
 
   const first = firstImage(payload);
   if (!first) throw new Error('返回里没有图');
+  const usage = extractImageUsage(payload);
 
   if (typeof first.b64_json === 'string' && first.b64_json.length > 0) {
     const bytes = new Uint8Array(Buffer.from(first.b64_json, 'base64'));
-    /*
-     * 用文件头认格式，**别硬写 image/png**。
-     *
-     * 两个理由：中转站给的也可能是 JPEG，写死 PNG 扩展名就错了；
-     * 更要紧的是 —— 有些中转站在日志/响应里把 b64 换成占位符
-     * （「[base64 image data omitted]」这种），解出来根本不是图。
-     * 那种情况下必须当场说清，否则会存成一张打不开的「照片」。
-     */
     const mime = sniffImage(bytes);
     if (!mime) {
       const head = Buffer.from(bytes.slice(0, 16)).toString('hex');
       throw new Error(`b64 解出来不是图片（前 16 字节 ${head || '空'}）—— 中转站可能返回了占位符或截断的数据`);
     }
-    return { bytes, mime };
+    const dropped = refs.length > 0 && !withRefs ? { refsDropped: true as const } : {};
+    return usage ? { bytes, mime, usage, ...dropped } : { bytes, mime, ...dropped };
+  }
+  /*
+   * Data URL（`data:image/png;base64,...`）。
+   *
+   * 千问在 `response_format: 'b64_json'` 时回的**不是** `b64_json` 字段，
+   * 而是把整条 Data URL 塞进 `image` 里。我们默认不要 b64_json（只对
+   * 3.0 系列有效，2.x 会 InvalidParameter），但账号或网关把默认值改掉时
+   * 撞上的就是这个形状 —— 认一下，别把已经生成好的图当失败扔掉。
+   */
+  if (typeof first.url === 'string' && /^data:image\//i.test(first.url)) {
+    const m = /^data:([^;,]+);base64,(.*)$/i.exec(first.url);
+    if (m) {
+      const bytes = new Uint8Array(Buffer.from(m[2], 'base64'));
+      const mime = sniffImage(bytes) ?? m[1].toLowerCase();
+      const droppedUri = refs.length > 0 && !withRefs ? { refsDropped: true as const } : {};
+      return usage ? { bytes, mime, usage, ...droppedUri } : { bytes, mime, ...droppedUri };
+    }
   }
   if (typeof first.url === 'string' && /^https?:\/\//.test(first.url)) {
     try {
-      const dl = await fetch(first.url, { signal: AbortSignal.timeout(timeout) });
+      const dl = await fetch(first.url, { signal: combineAbortSignals(timeout, req.signal) });
       if (!dl.ok) throw new Error(`下载图片 HTTP ${dl.status}`);
       const buf = new Uint8Array(await dl.arrayBuffer());
       if (!buf.length) throw new Error('图片是空的');
       const header = dl.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
-      /*
-       * **不能只信 content-type。** 对象存储（阿里 OSS、各家 CDN）很常见地把图片标成
-       * `application/octet-stream` 或者压根不给。宿主按 mime 决定落盘扩展名，
-       * 认不出就存成 `.bin` —— 用户双击打不开，相册也显示不出来
-       * （2026-11-01 真实发生：一张 1.7MB 的 PNG 存成了 4aeaca….bin）。
-       *
-       * 所以：给的是 image/* 就用它；否则**看文件头**，再不行才按 PNG。
-       */
       const mime = header.startsWith('image/') && !header.includes('octet-stream')
         ? header
         : sniffImage(buf) ?? 'image/png';
-      return { bytes: buf, mime };
+      const dropped2 = refs.length > 0 && !withRefs ? { refsDropped: true as const } : {};
+      return usage ? { bytes: buf, mime, usage, ...dropped2 } : { bytes: buf, mime, ...dropped2 };
     } catch (e) {
+      if (req.signal?.aborted) throw new Error('生图已取消');
       throw new Error(`拿到了图片地址但下载失败（${e instanceof Error ? e.message : '未知'}）`);
     }
   }
@@ -3025,6 +3503,48 @@ export function firstImage(payload: unknown): { b64_json?: unknown; url?: unknow
   const o = payload as Record<string, unknown>;
   // 顶层直接给一个地址的服务也见过
   if (typeof o.url === 'string') return { url: o.url };
+  /*
+   * 千问（2026-11-23）：`output.choices[0].message.content[0].image`。
+   *
+   * **`output` 在这里是个对象，不是数组** —— 下面那圈只认数组，
+   * 所以它原来会一路穿过去、返回 undefined，表现是「返回里没有图」，
+   * 而图其实已经生成、额度已经扣了。这就是 Discussion #586 那位
+   * 用户看到的「返回格式不对：既没有 b64_json 也没有 url」。
+   *
+   * `content` 里可能不止一项（图像编辑时还会带文字），逐项找第一个带图的。
+   */
+  // Gemini 原生 generateContent：candidates[0].content.parts[].inlineData / inline_data
+  if (Array.isArray(o.candidates)) {
+    for (const cand of o.candidates) {
+      const parts = (cand as { content?: { parts?: unknown } } | null)?.content?.parts;
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        if (!part || typeof part !== 'object') continue;
+        const p = part as Record<string, unknown>;
+        const inline = (p.inlineData ?? p.inline_data) as Record<string, unknown> | undefined;
+        if (inline && typeof inline.data === 'string' && inline.data) {
+          return { b64_json: inline.data };
+        }
+      }
+    }
+  }
+  const out = o.output;
+  if (out && typeof out === 'object' && !Array.isArray(out)) {
+    const choices = (out as Record<string, unknown>).choices;
+    if (Array.isArray(choices)) {
+      for (const ch of choices) {
+        const content = (ch as { message?: { content?: unknown } } | null)?.message?.content;
+        if (!Array.isArray(content)) continue;
+        for (const part of content) {
+          if (!part || typeof part !== 'object') continue;
+          const p = part as Record<string, unknown>;
+          if (typeof p.image === 'string' && p.image) return { url: p.image };
+          if (typeof p.b64_json === 'string' && p.b64_json) return { b64_json: p.b64_json };
+          if (typeof p.url === 'string' && p.url) return { url: p.url };
+        }
+      }
+    }
+  }
   for (const key of ['data', 'images', 'output', 'outputs', 'result']) {
     const list = o[key];
     if (!Array.isArray(list) || !list.length) continue;

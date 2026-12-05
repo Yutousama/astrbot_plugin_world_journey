@@ -60,7 +60,12 @@ export interface RideOption {
   readonly text: string;
 }
 
-export function spotRideOptions(spot: string): readonly RideOption[] {
+export interface SpotRideContext {
+  readonly city?: Pick<City, 'id' | 'name' | 'tags' | 'country'>;
+  readonly wet?: boolean;
+}
+
+export function spotRideOptions(spot: string, ctx?: SpotRideContext): readonly RideOption[] {
   const out: RideOption[] = [];
   /*
    * 「博物馆」和「博物院」是两个词 —— 2026-11-09 测试里栽在「四川博物院」上，
@@ -102,41 +107,73 @@ export function spotRideOptions(spot: string): readonly RideOption[] {
       how: 'camel',
       label: '骆驼',
       price: 120,
-      text: '牵了峰骆驼上去，铃铛一路响。走到半坡回头看，脚印歪歪扭扭拖了一串',
+      text: '牵了峰骆驼缓步上沙坡，驼铃一路轻响，回头看脚印歪歪扭扭拖了一长串',
     });
     out.push({
       how: 'slide',
       label: '滑沙',
       price: 30,
-      text: '借了块滑沙板从沙脊上下来，屁股底下像有人推了一把，吃了一嘴沙',
+      text: '借了块滑沙板顺着沙脊滑下来，耳边全是风声，溅起一阵细沙',
     });
   } else if (MOUNTAIN.test(spot)) {
     out.push({
       how: 'cableway',
       label: '索道',
       price: 140,
-      text: '坐索道上去的，缆车在钢索上轻轻晃，脚下的树变成一片颜色',
+      text: '坐索道缓缓上山，缆车在钢索上轻晃，脚下的山林铺成一片深绿',
     });
     if (SEDAN_CHAIR.test(spot)) {
       out.push({
         how: 'sedan',
         label: '滑竿',
-        price: 260,
-        text: '坐了一段滑竿，两个师傅一前一后抬着，上坡的时候他们比走路的还稳',
+        price: 150,
+        text: '坐了一段滑竿，两位师傅前后步调极稳，上陡坡比走路还平顺',
       });
     }
     out.push({
       how: 'slide',
       label: '滑道',
       price: 50,
-      text: '下山坐了滑道，铁槽一路拐弯，前面那个人一路在叫',
+      text: '下山坐了滑道，顺着铁槽一路拐弯冲下去，前头笑声和惊呼不断',
     });
   } else if (/山|峰|峡|瀑|森林|湿地|草原|大峡谷/.test(spot)) {
     out.push({
       how: 'shuttle',
       label: '观光车',
       price: 40,
-      text: '坐了景区的观光车，省下两三公里的上坡',
+      text: '坐了景区观光车，省下两三公里的盘山上坡',
+    });
+  }
+
+  if (!dune && (HIGH_ALT_MOUNTAIN.test(spot) || (MOUNTAIN.test(spot) && Boolean(ctx?.city) && /雪山|冰川|高原|阿尔卑斯|少女峰/.test(ctx!.city!.tags.join(','))))) {
+    out.push({
+      how: 'cabrio-cableway',
+      label: '敞篷双层缆车',
+      price: 120,
+      text: '踏上敞篷双层缆车的二层露天观景甲板，清冽山风迎面拂过，脚下云海与山脊缓缓铺开',
+    });
+  }
+
+  if (!dune && MOUNTAIN_TRAIN_SPOT.test(spot)) {
+    out.push({
+      how: 'mountain-train',
+      label: '登山齿轨小火车',
+      price: 80,
+      text: '坐进登山齿轨小火车的木窗车厢，伴着轮轨咔嗒声慢悠悠穿过林海与弯道往山上爬升',
+    });
+  }
+
+  if (
+    !ctx?.wet &&
+    (/热气球/.test(spot) ||
+      (!BALLOON_EXCLUDE_SPOT.test(spot) &&
+        (BALLOON_SPOT.test(spot) || (!dune && Boolean(ctx?.city) && BALLOON_CITY_TAGS.test(ctx!.city!.tags.join(','))))))
+  ) {
+    out.push({
+      how: 'balloon',
+      label: '高空热气球',
+      price: 180,
+      text: '乘着高空热气球随风缓缓升空，俯瞰脚下的%s与远处天际，整片地貌一下子铺展在眼前',
     });
   }
 
@@ -145,7 +182,7 @@ export function spotRideOptions(spot: string): readonly RideOption[] {
       how: 'bike',
       label: '景区自行车',
       price: 20,
-      text: '景区门口有一排扫码的自行车，沿着%s骑了一圈',
+      text: '在景区门口扫了辆自行车，沿着%s慢慢骑了一圈',
     });
   }
 
@@ -154,15 +191,16 @@ export function spotRideOptions(spot: string): readonly RideOption[] {
       how: 'guide',
       label: '讲解',
       price: 30,
-      text: '在%s门口请了个讲解，一路听下来，比牌子上的字多得多',
+      text: '在%s门口请了位讲解，一路听下来，比牌子上的简介鲜活得多',
     });
   }
 
-  out.push({ how: 'walk', label: '自己走', price: 0, text: '这一段没坐车，走上去的，到顶的时候腿是酸的' });
+  out.push({ how: 'walk', label: '自己走', price: 0, text: '这一段没乘代步工具，一步一步走上去的，登顶时腿微微发沉' });
   return out;
 }
 
 export interface Leisure {
+  readonly what?: string;
   readonly item: string;
   readonly text: string;
   readonly price: number;
@@ -197,6 +235,11 @@ const MOUNTAIN = /山|峰|雪山|峡谷|石柱|崖|天梯|栈道|索道/;
  * 「沙」单字不收：长沙、沙面、沙坪坝都是地名，跟地貌无关。
  */
 const DUNE = /沙丘|沙漠|鸣沙|沙山|沙坡头|戈壁|雅丹/;
+const HIGH_ALT_MOUNTAIN = /雪山|冰川|高山|玉龙|梅里|哈巴|四姑娘|贡嘎|天山|长白山|少女峰|铁力士|石丹峰|阿尔卑斯|富士山|乞力马扎罗|帕米尔|哈德昆/;
+const MOUNTAIN_TRAIN_SPOT = /森林|古道|高山|樱花|铁路|小火车|阿里山|少女峰|长白山|神农架|武夷山|庐山|张家界|箱根|岚山|铁力士|因特拉肯/;
+const BALLOON_SPOT = /喀斯特|峰林|火山|草原|丹霞|雅丹|地貌|阳朔|漓江|象鼻山|遇龙河|腾冲|热气球|卡帕多奇亚|格雷梅|蒲甘|纳帕/;
+const BALLOON_CITY_TAGS = /喀斯特|峰林|草原|丹霞|雅丹|漓江/;
+const BALLOON_EXCLUDE_SPOT = /博物馆|博物院|美术馆|展览馆|纪念馆|寺|庙|祠|巷|街|夜市|广场|大厦|书店|商城|商场|市场|故居|公园|溶洞|岩洞|芦笛岩|银子岩|石窟|洞|塔|港|海滩|沙滩|湾|城堡|古城|老城|大桥|桥|码头|机场|站|墓|陵|召|王府|大围|滑雪场|岩画/;
 
 /**
  * 景点里额外花的那一笔（2026-11-06 起，2026-11-08 扩到五类）。
@@ -219,32 +262,11 @@ const DUNE = /沙丘|沙漠|鸣沙|沙山|沙坡头|戈壁|雅丹/;
  * - 索道/滑竿/滑道三者**按种子挑一个**，不是都买 —— 同一座山，这次坐索道上去，
  *   下次可能是坐了滑竿，重算要稳，所以用哈希不用随机数。
  */
-export function pickSpotExtra(spot: string, seed: number, comfortable: boolean): Leisure | null {
+export function pickSpotExtra(spot: string, seed: number, comfortable: boolean, ctx?: SpotRideContext): Leisure | null {
   if (!comfortable) return null;
-  /*
-   * 宽裕的日子也不是每个景点都花钱 —— 但**别掉得太随意**。
-   *
-   * 原来是六成买、四成自己走。对有讲解的地方（石窟、博物馆、陵、俑）来说，
-   * 四成不听讲解等于白去一趟 —— 2026-11-12 Mr.Q 就是拿莫高窟问的。
-   *
-   * 现在八成五。留那一成半不是偷懒，是**她今天也可能不想听**：
-   * 跟团讲解要跟着走、要站着听，累的时候自己溜达反而舒服。
-   * 全买就成了「每次必打卡」，那不叫旅行。
-   *
-   * 钱紧（`comfortable` 为假）仍然一律不买 —— 那是穷游的真实状态，不该美化成「照样请讲解」。
-   */
   if (Math.abs(Math.round(seed)) % 100 >= 85) return null;
 
-  /*
-   * **候选只有一份来源：`spotRideOptions`。**
-   *
-   * 原来这里自己写了一套正则和价格表，`journey_spot_ride` 工具又写一套 ——
-   * 两套迟早分叉，出现「自动排程说能坐索道、她想坐时工具说没有」。
-   * 2026-11-09 合并：这里只负责「挑哪一个」，规则全在 `spotRideOptions` 里。
-   *
-   * 「自己走」不参与挑选（那不是消费项）。
-   */
-  const opts = spotRideOptions(spot).filter((o) => o.how !== 'walk');
+  const opts = spotRideOptions(spot, ctx).filter((o) => o.how !== 'walk');
   if (!opts.length) return null;
 
   /*
@@ -298,7 +320,7 @@ export function beachPlay(
   /* 冷的时候只剩「踩水」这一件不要钱的事。 */
   if (!warm) {
     return Math.abs(seed) % 100 < 50
-      ? { item: '海边走走', price: 0, text: `在${spot}的沙上走了一段，风凉，水只没过脚背` }
+      ? { item: '海边走走', price: 0, text: `沿着${spot}的沙上走了一段，海风偏凉，浪花只轻轻漫过脚背` }
       : null;
   }
   if (Math.abs(seed) % 100 >= 70) return null;
@@ -306,17 +328,17 @@ export function beachPlay(
   /* 同样要带种子：不带的话同一片沙滩永远是同一个项目。 */
   const roll = (hashOf(`${spot}${city.id}`) + Math.abs(Math.round(seed))) % 4;
   if (roll === 0) {
-    return { item: '香蕉艇', price: 100, text: `在${spot}坐了香蕉艇，前面那个浪把整条艇掀起来，人全掉进海里，起来还在笑` };
+    return { item: '香蕉艇', price: 100, text: `在${spot}坐了香蕉艇，迎面一个大浪把整条艇掀起来，溅了一身水花，大家都笑作一团` };
   }
   if (roll === 1) {
-    if (!comfortable) return { item: '堆沙堡', price: 0, text: `在${spot}蹲了半天堆了个沙堡，浪一来就塌了半边` };
-    return { item: '摩托艇', price: 180, text: `在${spot}骑了十分钟摩托艇，油门一给，脸被风推得往后退` };
+    if (!comfortable) return { item: '堆沙堡', price: 0, text: `在${spot}蹲着堆了半天沙堡，浪一涌上来就冲塌了半边` };
+    return { item: '摩托艇', price: 180, text: `在${spot}骑了十分钟摩托艇，油门一拧，海风迎面扑来` };
   }
   if (roll === 2) {
-    if (!comfortable) return { item: '堆沙堡', price: 0, text: `在${spot}蹲了半天堆了个沙堡，用贝壳当窗户` };
-    return { item: '体验潜水', price: 400, text: `在${spot}下了水，背着气瓶，耳边只剩自己的呼吸声，底下的珊瑚是灰的、鱼是蓝的` };
+    if (!comfortable) return { item: '堆沙堡', price: 0, text: `在${spot}蹲着堆了个沙堡，还捡了几片贝壳嵌上去当窗户` };
+    return { item: '体验潜水', price: 400, text: `在${spot}背着气瓶下了水，水下很静，只剩气泡和呼吸声，礁石间游过几尾蓝鱼` };
   }
-  return { item: '堆沙堡', price: 0, text: `在${spot}脱了鞋，沙子烫脚，蹲下来把沙堆成一座城，再看着它被浪抹平` };
+  return { item: '堆沙堡', price: 0, text: `在${spot}脱了鞋踩着温热的细沙，蹲下来堆了座小沙城，又看着潮水把它慢慢抹平` };
 }
 
 /**
@@ -360,32 +382,56 @@ export interface NightOption {
  * ② `journey_hotel_night` 工具用它校验「她说要在酒店游泳」到底行不行。
  * 同一份数据两处引用，才不会出现「排程说能游、工具说不能游」。
  */
+export type NightCityHint = Pick<City, 'id' | 'name' | 'tags' | 'night'> & { readonly country?: string };
+
+const NIGHT_CRUISE_CITIES = new Set([
+  'guangzhou', 'shanghai', 'wuhan', 'chongqing', 'lanzhou', 'guilin', 'xianggang',
+  'nanjing', 'hangzhou', 'tianjin', 'paris', 'istanbul', 'london', 'budapest',
+  'prague', 'amsterdam', 'petersburg', 'seoul', 'tokyo', 'osaka', 'bangkok', 'singapore', 'sydney',
+]);
+const ROWBOAT_CITIES = new Set(['shaoxing', 'suzhou', 'yangzhou', 'hangzhou']);
+const TRAM_CITIES = new Set([
+  'xianggang', 'dalian', 'changchun', 'shenyang', 'sanfrancisco',
+  'prague', 'vienna', 'zurich', 'amsterdam', 'budapest', 'toronto',
+  'istanbul',
+]);
+
 export function hotelNightOptions(
   tier: LodgingTier,
   amen: readonly string[] = [],
   around: readonly { readonly n: string; readonly km: number }[] = [],
   /** 这座城夜里那处地方（`city.night`，如「九眼桥那一带的夜」）。空则说通用的话。 */
   nightText = '',
+  /** 住处类别（如「房车营地露营过夜」），用于兼容缺 amen 的已落盘房车存档。 */
+  kind = '',
+  city?: NightCityHint,
 ): readonly NightOption[] {
   const out: NightOption[] = [];
   const has = (k: string): boolean => amen.includes(k);
+  if (has('camper') || kind === '房车营地露营过夜') {
+    return [
+      { what: 'stargaze', label: '营地看星空', price: 0, text: '拉开天窗和遮阳棚，在营地折叠椅上吹了会儿晚风，抬头看了一阵夜空里的星星' },
+      { what: 'cook', label: '车里煮面', price: 0, text: '用房车里的便携灶台烧水煮了碗热腾腾的素面，就着营地微亮的暖灯吃完了' },
+      { what: 'campwalk', label: '营地散步', price: 0, text: '沿着营地泊位间的小路慢悠悠走了一圈，听见远处的风声和几家旅人收帐篷的动静才回车里' },
+    ];
+  }
   /** 说不出地名时那句通用的话。两处引用同一份，改一处就够。 */
-  const AROUND_PLAIN = '出门沿着街走了一段，路上人不多了，回来的时候买了瓶水';
+  const AROUND_PLAIN = '出门沿着周边街巷慢悠悠走了一段，夜里行人稀少，回程顺手买了瓶水';
 
   if (has('pool')) {
-    out.push({ what: 'pool', label: '泳池', price: 0, text: '在泳池里游了二十分钟，水是温的，池底打着灯' });
+    out.push({ what: 'pool', label: '泳池', price: 0, text: '去泳池游了二十分钟，水温刚好，池底柔光照着水面波纹' });
   }
   if (has('onsen')) {
-    out.push({ what: 'onsen', label: '温泉', price: 0, text: '去泡了温泉，水有点烫，泡到手指起皱才上来' });
+    out.push({ what: 'onsen', label: '温泉', price: 0, text: '去泡了会儿温泉，热气氤氲，泡得浑身舒展才上来' });
   }
   if (has('gym')) {
-    out.push({ what: 'gym', label: '健身房', price: 0, text: '去健身房跑了三公里，跑步机正对着窗，外面的车灯连成一条线' });
+    out.push({ what: 'gym', label: '健身房', price: 0, text: '去健身房慢跑了三公里，跑步机正对着落地窗，窗外夜色里的车灯连成光带' });
   }
   if (has('spa')) {
-    out.push({ what: 'spa', label: 'SPA', price: 380, text: '做了个一小时的推背，出来的时候肩是松的，走路都轻' });
+    out.push({ what: 'spa', label: 'SPA', price: 380, text: '做了个一小时的舒缓推背，出来时肩颈轻松了不少' });
   }
   if (has('bar')) {
-    out.push({ what: 'bar', label: '楼下喝一杯', price: 80, text: '下楼在吧台要了杯东西，坐了半小时就上来了' });
+    out.push({ what: 'bar', label: '楼下喝一杯', price: 80, text: '下楼在大堂吧要了杯饮品，安静坐了半小时才回房' });
   }
   /*
    * 出门转转：只在**最近的去处一公里出头**时给。
@@ -416,10 +462,10 @@ export function hotelNightOptions(
      * 四种说法按城市文本取哈希挑，同一城稳定（重算不换），不同城不同。
      */
     const AROUND_SAY = [
-      (t: string) => `出门去了${t}，转了一圈才回来`,
-      (t: string) => `晚上出去走了走，${t}`,
-      (t: string) => `去了${t}，来回走了四十来分钟`,
-      (t: string) => `${t}，人不少，看了一会儿就回来了`,
+      (t: string) => `出门去了${t}，不紧不慢转了一圈才回来`,
+      (t: string) => `晚上出去散了会儿步，顺路去了${t}`,
+      (t: string) => `去了趟${t}，来回逛了约莫四十来分钟`,
+      (t: string) => `去了${t}，夜里挺热闹，待了一会儿才回店`,
     ];
     out.push({
       what: 'around',
@@ -447,12 +493,40 @@ export function hotelNightOptions(
     out.push({ what: 'around', label: '出门走走', price: 0, text: AROUND_PLAIN });
   }
 
+  if (city) {
+    const hasNight = Boolean(city.night) || Boolean(nightText);
+    if (hasNight && (NIGHT_CRUISE_CITIES.has(city.id) || city.tags.some((t) => /外滩|海港|江景|夜游/.test(t)))) {
+      out.push({
+        what: 'night-cruise',
+        label: '城市夜游船',
+        price: 80,
+        text: '买票上了城市夜游船，吹着江海晚风看两岸霓虹和铁桥灯影，船上旅人低声闲聊，气氛格外松快',
+      });
+    }
+    if ((!city.country || city.country === 'CN') && (city.tags.some((t) => /古镇|水乡|运河/.test(t)) || ROWBOAT_CITIES.has(city.id))) {
+      out.push({
+        what: 'rowboat',
+        label: '水乡摇橹乌篷船',
+        price: 60,
+        text: '夜里坐上摇橹乌篷船，木桨吱呀划开水面灯影，听着岸边茶馆的细碎说笑声慢慢飘过去',
+      });
+    }
+    if (TRAM_CITIES.has(city.id) || city.tags.some((t) => /叮叮车|有轨电车/.test(t))) {
+      out.push({
+        what: 'tram',
+        label: '复古有轨叮叮车',
+        price: 10,
+        text: '跳上一辆复古有轨叮叮车，坐进温润的木座椅里听着「叮叮」摇铃，慢悠悠晃过半座老城的灯火',
+      });
+    }
+  }
+
   /* 通用项：任何一家店都成立，也是没设施数据时的兜底。 */
   if (tier === 'luxury' || tier === 'view') {
-    out.push({ what: 'bath', label: '泡澡', price: 0, text: '放了一缸热水泡着，窗户开了一条缝，外面的风是凉的' });
-    out.push({ what: 'room', label: '在房间待着', price: 0, text: '窗帘只拉开一半，坐在窗边听了一会儿楼下的声音' });
+    out.push({ what: 'bath', label: '泡澡', price: 0, text: '放了一缸热水慢慢泡澡，窗留了条小缝，透进一点清凉夜风' });
+    out.push({ what: 'room', label: '在房间待着', price: 0, text: '窗帘拉开一半，靠在窗边听了一会儿楼下的夜声' });
   } else {
-    out.push({ what: 'bath', label: '冲个澡', price: 0, text: '冲了个澡就躺下了，热水很足，一会儿就睡着了' });
+    out.push({ what: 'bath', label: '冲个澡', price: 0, text: '舒舒服服冲了个热水澡，躺下没多久就泛起困意' });
   }
   return out;
 }
@@ -470,12 +544,151 @@ export function hotelEvening(
   amen: readonly string[] = [],
   around: readonly { readonly n: string; readonly km: number }[] = [],
   nightText = '',
+  kind = '',
+  city?: NightCityHint,
 ): Leisure | null {
-  const all = hotelNightOptions(tier, amen, around, nightText);
+  const all = hotelNightOptions(tier, amen, around, nightText, kind, city);
   const free = all.filter((x) => x.price === 0 || comfortable);
   if (!free.length) return null;
   const pickd = free[Math.abs(seed) % free.length];
-  return pickd ? { item: pickd.label, price: pickd.price, text: pickd.text } : null;
+  return pickd ? { what: pickd.what, item: pickd.label, price: pickd.price, text: pickd.text } : null;
+}
+
+export interface HotelNightLifeEffect {
+  readonly note: string;
+  readonly vitalsDelta: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
+  readonly fitnessDelta?: number;
+  readonly moodlet?: { readonly text: string; readonly kind: 'good' | 'bad'; readonly hours: number };
+}
+
+/**
+ * 酒店夜间活动往模拟鱼生（`life`）发送的唯一真相口径。
+ * 自动排表节点（`advanceBeats`）与手动工具（`journey_hotel_night`）共用这一份映射。
+ */
+export function hotelNightLifeEffect(
+  what: string,
+  label: string,
+  tier?: LodgingTier,
+): HotelNightLifeEffect {
+  if (what === 'bath') {
+    if (label === '泡澡' || tier === 'luxury' || tier === 'view') {
+      return {
+        note: '酒店泡澡',
+        vitalsDelta: { clean: 55, energy: 6 },
+        moodlet: { text: '在酒店泡了个热水澡，浑身清爽松快', kind: 'good', hours: 3 },
+      };
+    }
+    return {
+      note: '酒店冲热水澡',
+      vitalsDelta: { clean: 50 },
+      moodlet: { text: '在酒店冲了个热水澡，身上清爽了不少', kind: 'good', hours: 3 },
+    };
+  }
+  if (what === 'pool') {
+    return {
+      note: '酒店泳池游泳',
+      vitalsDelta: { clean: 30, fun: 15 },
+      fitnessDelta: 1.5,
+      moodlet: { text: '在酒店泳池游了二十分钟，舒坦又解乏', kind: 'good', hours: 3 },
+    };
+  }
+  if (what === 'onsen' || what === 'spa') {
+    const tag = label || (what === 'onsen' ? '温泉' : 'SPA');
+    return {
+      note: `酒店${tag}`,
+      vitalsDelta: { clean: 45, energy: 20, fun: 15 },
+      moodlet: { text: `在酒店做完${tag}，浑身都松快了`, kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'gym') {
+    return {
+      note: '酒店健身房',
+      vitalsDelta: { fun: 10, energy: -8, clean: -8 },
+      fitnessDelta: 2,
+    };
+  }
+  if (what === 'stargaze') {
+    return {
+      note: '营地看星空',
+      vitalsDelta: { fun: 16 },
+      moodlet: { text: '坐在房车营地外看了一会儿夜空，风很清静', kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'cook') {
+    return {
+      note: '房车煮面',
+      vitalsDelta: { food: 24, fun: 8 },
+    };
+  }
+  if (what === 'campwalk') {
+    return {
+      note: '营地散步',
+      vitalsDelta: { fun: 12 },
+      fitnessDelta: 0.5,
+    };
+  }
+  if (what === 'night-cruise') {
+    return {
+      note: '城市夜游船',
+      vitalsDelta: { fun: 18, social: 10 },
+      moodlet: { text: '晚上坐城市夜游船吹着晚风看两岸灯火，心里亮堂又松快', kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'rowboat') {
+    return {
+      note: '水乡摇橹乌篷船',
+      vitalsDelta: { fun: 16, social: 6 },
+      moodlet: { text: '坐摇橹乌篷船划开水面灯影，听着岸边茶声慢慢静下来', kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'tram') {
+    return {
+      note: '复古有轨叮叮车',
+      vitalsDelta: { fun: 14, social: 6 },
+      moodlet: { text: '坐复古有轨叮叮车晃过半座老城，夜色格外有味道', kind: 'good', hours: 3 },
+    };
+  }
+  if (what === 'bar') {
+    return {
+      note: '酒店大堂吧',
+      vitalsDelta: { fun: 12, social: 4 },
+    };
+  }
+  if (what === 'around') {
+    return {
+      note: '酒店周边散步',
+      vitalsDelta: { fun: 12 },
+      fitnessDelta: 0.3,
+    };
+  }
+  return {
+    note: `酒店夜间：${label || '休息'}`,
+    vitalsDelta: { fun: 10, energy: 4 },
+  };
+}
+
+/** 兼容未写入 `hotelAction` 的历史日程或纯文案节拍，从文本反推酒店夜间动作。 */
+export function inferHotelActionFromText(whatText: string): { what: string; label: string } | null {
+  const s = String(whatText ?? '').trim();
+  if (!s) return null;
+  if (/泡澡|放了一缸热水/.test(s)) return { what: 'bath', label: '泡澡' };
+  if (/热水澡|冲个澡|冲了个.*澡/.test(s)) return { what: 'bath', label: '冲个澡' };
+  if (/泳池游/.test(s)) return { what: 'pool', label: '泳池' };
+  if (/泡了会儿温泉/.test(s)) return { what: 'onsen', label: '温泉' };
+  if (/舒缓推背|SPA/.test(s)) return { what: 'spa', label: 'SPA' };
+  if (/健身房/.test(s)) return { what: 'gym', label: '健身房' };
+  if (/大堂吧/.test(s)) return { what: 'bar', label: '楼下喝一杯' };
+  if (/城市夜游船/.test(s)) return { what: 'night-cruise', label: '城市夜游船' };
+  if (/摇橹乌篷船/.test(s)) return { what: 'rowboat', label: '水乡摇橹乌篷船' };
+  if (/复古有轨叮叮车/.test(s)) return { what: 'tram', label: '复古有轨叮叮车' };
+  if (/夜空里的星星/.test(s)) return { what: 'stargaze', label: '营地看星空' };
+  if (/煮了碗.*素面/.test(s)) return { what: 'cook', label: '车里煮面' };
+  if (/营地泊位间的小路/.test(s)) return { what: 'campwalk', label: '营地散步' };
+  if (/窗帘拉开一半/.test(s)) return { what: 'room', label: '在房间待着' };
+  if (/出门沿着周边|不紧不慢转了一圈|顺路去了|逛了约莫四十来分钟|夜里挺热闹/.test(s)) {
+    return { what: 'around', label: '出门转转' };
+  }
+  return null;
 }
 
 /**

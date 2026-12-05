@@ -76,7 +76,7 @@ export const PENDING_STALE_MS = 30 * 86_400_000;
 /** 目录里堆了多少个就开始告警（不自动清 —— 不是我们的文件）。 */
 export const PENDING_WARN_FILES = 500;
 
-export type RideKind = 'normal' | 'rare' | 'special';
+export type RideKind = 'normal' | 'rare' | 'special' | 'rental';
 
 /** 白名单后的七个字段。多的一律不认。 */
 export interface RideRecord {
@@ -105,6 +105,8 @@ export interface RideApplied {
   readonly reason?: string;
   /** `at` 跑到未来 5 分钟以外，被当前世界时刻覆盖过。 */
   readonly atClamped?: boolean;
+  /** `rental` 表示房车等租赁账单，日记独立渲染不混入「叫了 N 次车」。 */
+  readonly kind?: RideKind;
   /** 通过校验的记录才有；被拒的留着也没人能引用。 */
   readonly note?: string;
 }
@@ -133,7 +135,7 @@ const REASON_TEXT: Record<string, string> = {
   stale: '在目录里放了太久',
   city: 'cityId 不存在',
   fare: 'fare 超出合理区间',
-  kind: 'kind 不是 normal/rare/special',
+  kind: 'kind 不是 normal/rare/special/rental',
 };
 
 /** 给人看的拒收原因。 */
@@ -226,7 +228,9 @@ export function validateRide(pf: PendingFile, ctx: ValidateContext): ValidateRes
   if (!Number.isInteger(fare) || fare <= 0 || fare > FARE_MAX) return { ok: false, reason: 'fare' };
 
   const kind = o.kind;
-  if (kind !== 'normal' && kind !== 'rare' && kind !== 'special') return { ok: false, reason: 'kind' };
+  if (kind !== 'normal' && kind !== 'rare' && kind !== 'special' && kind !== 'rental') {
+    return { ok: false, reason: 'kind' };
+  }
 
   /*
    * `at` 跑到未来：用**当前世界时刻**盖掉。
@@ -340,6 +344,7 @@ export function settle(input: SettleInput): SettleResult {
       fare: rec.fare,
       dateKey,
       status: 'applied',
+      ...(rec.kind === 'rental' ? { kind: 'rental' as const } : {}),
       ...(atClamped ? { atClamped: true } : {}),
       ...(rec.note ? { note: rec.note } : {}),
     });
@@ -384,6 +389,9 @@ export interface PublicInput {
     readonly fromId: string; readonly toId: string;
     readonly fromName: string; readonly toName: string;
     readonly modeId: string;
+    readonly seatId?: string;
+    readonly seat?: string;
+    readonly seatMult?: number;
     readonly departedAt: string; readonly arriveAt: string;
   } | null;
   readonly money: {
@@ -396,6 +404,10 @@ export interface PublicInput {
   readonly diary: { readonly enabled: boolean; readonly dir: string };
   readonly applied: readonly RideApplied[];
   readonly hotelTier?: string;
+  readonly home?: { readonly id: string; readonly name: string } | null;
+  readonly rest?: { readonly until: string } | null;
+  readonly work?: { readonly cityId: string; readonly gig: string; readonly until: string } | null;
+  readonly party?: { readonly with: readonly string[]; readonly days: number } | null;
   /**
    * **她接下来要去哪儿**（2026-11-11，鱼鱼出行作者提的接口申请）。
    *
@@ -410,6 +422,26 @@ export interface PublicInput {
    * 交给 `leg` 那一段说，不在这里重复。
    */
   readonly nextStop: { readonly name: string; readonly at: string } | null;
+  readonly onWay?: {
+    readonly what: string;
+    readonly from?: string;
+    readonly to?: string;
+    readonly mode?: string;
+    readonly departAt?: string;
+    readonly arriveAt: string;
+    readonly totalMin?: number;
+    readonly leftMin: number;
+    readonly progress?: number;
+  } | null;
+  readonly atSpot?: { readonly name: string; readonly until: string } | null;
+  readonly wishes?: readonly string[];
+  readonly destinationCity?: string | null;
+  readonly transportMode?: 'train' | 'hsr' | 'flight' | 'bus' | 'ship' | 'drive' | null;
+  readonly cityArchetype?: 'coastal' | 'watertown' | 'historic' | 'mountain' | 'plateau' | 'metropolis' | 'town';
+  readonly climateBand?: 'humid_south' | 'dry_north' | 'highland' | 'subtropical' | 'temperate';
+  readonly seasonTag?: 'spring' | 'summer' | 'autumn' | 'winter';
+  readonly weatherCode?: 'clear' | 'rain' | 'snow' | 'wind' | 'hot' | 'cold';
+  readonly upcomingTripDays?: number | null;
 }
 
 /**
@@ -439,6 +471,10 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     },
     phase: input.phase,
     hotelTier: input.hotelTier || undefined,
+    home: input.home ? { id: input.home.id, name: input.home.name } : undefined,
+    rest: input.rest ? { until: input.rest.until } : null,
+    work: input.work ? { cityId: input.work.cityId, gig: input.work.gig, until: input.work.until } : null,
+    party: input.party ? { with: [...input.party.with], days: input.party.days } : null,
     city: { id: input.city.id, name: input.city.name, timezone: input.city.tz },
     leg: input.leg
       ? {
@@ -447,6 +483,9 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
         fromName: input.leg.fromName,
         toName: input.leg.toName,
         modeId: input.leg.modeId,
+        ...(input.leg.seatId ? { seatId: input.leg.seatId } : {}),
+        ...(input.leg.seat ? { seat: input.leg.seat } : {}),
+        ...(typeof input.leg.seatMult === 'number' ? { seatMult: input.leg.seatMult } : {}),
         departedAt: input.leg.departedAt,
         arriveAt: input.leg.arriveAt,
       }
@@ -465,6 +504,16 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
      * 对方拿 `clock.worldNow` 一比就知道还有多久，不用再处理时区。
      */
     plan: { nextStop: input.nextStop },
+    onWay: input.onWay ?? null,
+    atSpot: input.atSpot ?? null,
+    wishes: input.wishes ? [...input.wishes] : [],
+    ...(input.destinationCity !== undefined ? { destinationCity: input.destinationCity } : {}),
+    ...(input.transportMode !== undefined ? { transportMode: input.transportMode } : {}),
+    ...(input.cityArchetype ? { cityArchetype: input.cityArchetype } : {}),
+    ...(input.climateBand ? { climateBand: input.climateBand } : {}),
+    ...(input.seasonTag ? { seasonTag: input.seasonTag } : {}),
+    ...(input.weatherCode ? { weatherCode: input.weatherCode } : {}),
+    ...(input.upcomingTripDays !== undefined ? { upcomingTripDays: input.upcomingTripDays } : {}),
     rides: {
       supported: true,
       spendEnabled: money.enabled,
@@ -485,20 +534,35 @@ export function rideParagraph(applied: readonly RideApplied[], dateKey: string):
   const rows = applied.filter((a) => a.status === 'applied' && a.dateKey === dateKey && a.note);
   if (!rows.length) return '';
 
-  /*
-   * 车费另起一句，不套在括号里。
-   *
-   * 第一版写成「龙门石窟，9.7 公里。（54 块）」—— 两对括号挨着，读起来像
-   * 排版坏了；而且对方的 `note` 大多自带句号，硬接上去还会出现「。）。
-   */
-  const part = (a: RideApplied): string => {
-    const n = (a.note ?? '').trim();
+  const rentals = rows.filter((a) => a.kind === 'rental');
+  const rides = rows.filter((a) => a.kind !== 'rental');
+  const chunks: string[] = [];
+
+  for (const r of rentals) {
+    const n = (r.note ?? '').trim();
     const tail = /[。．.！!？?]$/u.test(n) ? n : `${n}。`;
-    return `${tail}车费 ${a.fare} 块。`;
-  };
-  const head = rows.slice(0, 3).map(part).join('');
-  const more = rows.length > 3 ? `还有 ${rows.length - 3} 次没说。` : '';
-  return `\n\n（今天叫了 ${rows.length} 次车：${head}${more}）`;
+    const line = n.includes(String(r.fare)) ? tail : `${tail}租金 ${r.fare} 元。`;
+    chunks.push(`\n\n**特殊事件**：${line}`);
+  }
+
+  if (rides.length) {
+    /*
+     * 车费另起一句，不套在括号里。
+     *
+     * 第一版写成「龙门石窟，9.7 公里。（54 块）」—— 两对括号挨着，读起来像
+     * 排版坏了；而且对方的 `note` 大多自带句号，硬接上去还会出现「。）。
+     */
+    const part = (a: RideApplied): string => {
+      const n = (a.note ?? '').trim();
+      const tail = /[。．.！!？?]$/u.test(n) ? n : `${n}。`;
+      return `${tail}车费 ${a.fare} 块。`;
+    };
+    const head = rides.slice(0, 3).map(part).join('');
+    const more = rides.length > 3 ? `还有 ${rides.length - 3} 次没说。` : '';
+    chunks.push(`\n\n（今天叫了 ${rides.length} 次车：${head}${more}）`);
+  }
+
+  return chunks.join('');
 }
 
 /** 首页卡。只留要画的那几个，别把对方整个文件原样透给前端。 */

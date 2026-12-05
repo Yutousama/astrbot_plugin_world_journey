@@ -30,6 +30,8 @@ export interface JourneyConfigSection extends WorldSection {
    * 再多就只能重复同一句。
    */
   beatGap: number;
+  /** 是否启用旅行日记（默认开；关闭后不再提醒或写入旅行日记，防止与其他插件日记重叠，已有日记仍可读）。 */
+  diaryEnabled: boolean;
   /** 日记目录。留空＝跟着这台机器（本机数据目录）。填同步盘则多设备共用一份。 */
   memoryDir: string;
   /** 回家后休息几天再出发。0 = 当天就又能走。 */
@@ -62,8 +64,23 @@ export interface JourneyConfigSection extends WorldSection {
    *
    * 为什么只用一个开关而不是「看别人」+「被人看」两个：只开一半是占便宜 ——
    * 你看得见别人、别人看不见你。要么都开，要么都关。
+   *
+   * ## 为什么是 `string | string[]`（2026-11-21）
+   *
+   * 为联邦留位置。设置页只有一个输入框，所以**实际填法仍是字符串**，多台用
+   * 空格/逗号/分号分隔；手改 `config.json` 写成数组也认。
+   * 当前运行时只连第一台（见 `normalizeMeetTargets`），多台是 L2 的事。
+   *
+   * 宿主 schema 那边仍是 `type: 'string'` —— 它的 `array` 只认二元数值区间，
+   * 承载不了地址列表（`cortico/src/core/config-schema.ts:25,114-117`）。
    */
-  meetUrl: string;
+  meetUrl: string | string[];
+  /**
+   * Coopanion Hub v1 统一总服地址（选填，留空时回退老服 meetUrl 或纯单机）。
+   * 支持多扩展共享身份（<dataDir>/coopanion-hub-auth.json）、全时段同行查重、
+   * 显式认领与同行解锁鱼间私信。推荐公共总服：https://hub.cooppetsjourney.top
+   */
+  hubUrl: string;
   /**
    * 让宠物主跟着一块走。
    *
@@ -108,6 +125,12 @@ export interface JourneyConfigSection extends WorldSection {
   bridgeSpend: boolean;
   bridgeDiary: boolean;
   bridgeLive: boolean;
+  /**
+   * 房车租赁来源（2026-12-04，对接「鱼鱼出行」v2 契约）。
+   * 默认 `fish-ride`：检测到 `rv-rental/ready.json` 在线时由鱼鱼出行报价、下单、单源记账，
+   * 未装或未就绪时零延迟回退内置；设为 `builtin` 则强制只走内置房车逻辑。
+   */
+  rvRentalSource: 'fish-ride' | 'builtin';
   /**
    * 她有驾照吗。
    *
@@ -179,6 +202,10 @@ export interface JourneyConfigSection extends WorldSection {
    * 选一个就把「接口地址 / 模型 ID / 合规尺寸」三样填好，用户只需要贴密钥。
    * 只在本项协议是云端时有意义；手填的 `imageApi` / `imageModel` / `imageSize`
    * 仍然优先 —— 预设是兜底，不是覆盖。
+   *
+   * 取值：`doubao` / `qwen`（2026-11-23 加）/ `openai` / `custom`。
+   * **千问那一档同时决定协议**：选它就走 DashScope 的 `multimodal-generation`
+   * （路径、请求体、返回都和 OpenAI 那条不同，见 `photo.ts` 的 `shootPhoto`）。
    */
   imagePreset: string;
   /**
@@ -194,6 +221,9 @@ export interface JourneyConfigSection extends WorldSection {
    * 生图接口根地址。留空＝不拍。
    *
    * - OpenAI 兼容：填到 `/v1` 或 `/api/v3` 为止，如 `https://api.openai.com/v1`
+   * - **千问（百炼 / Token Plan）：只填域名**，如 `https://dashscope.aliyuncs.com`
+   *   或 `https://token-plan.maas.qianwenaiapi.com` —— 后面的
+   *   `/api/v1/services/aigc/multimodal-generation/generation` 由程序自己补
    * - ComfyUI：服务地址，如 `http://127.0.0.1:8188`
    */
   imageApi: string;
@@ -256,6 +286,44 @@ export interface JourneyConfigSection extends WorldSection {
    */
   imageCastChance: number;
   /**
+   * **补拍不覆盖当天那张，相册里全留着**（2026-11-20，读者报的）。
+   *
+   * 原来点「补一张」是「同城同日只留一条」：新拍的把当天那条挤掉，旧图还躺在磁盘上、
+   * 但相册里再也看不到它。一天拍两次（早上一张、傍晚一张）是很自然的事，
+   * 被悄悄收掉一张，用户只会觉得「照片丢了」。
+   *
+   * 默认 **false = 老行为**（一天一张，卡片不堆同一天的图）。
+   * 打开之后：补拍一律新增，谁也不挤谁 —— 相册变成真正的流水账。
+   *
+   * 只影响**补拍**。她自己的自动拍照仍是「一天一座城一张」的成本闸，
+   * 两件事不要混：一个是省钱，一个是记录。
+   */
+  imageKeepAll: boolean;
+  /**
+   * **参考图总开关，默认关**（2026-11-20）。
+   *
+   * 开了之后：命中的图鉴条目（`characters / outfits / scenes`）里的 `ref-*.png`
+   * 会被读出来、压到长边 1600、base64 塞进生图请求。**图会离开这台机器**，
+   * 发给云端服务商并过它的内容审核 —— 所以必须由人主动打开，不能默认替人决定。
+   *
+   * 火山方舟系（`imagePreset: 'doubao'`，或域名/模型名指向方舟）与阿里千问（`imagePreset: 'qwen'` / `qwen` 协议）会真的发图；
+   * 其余服务商发了会被拒，代码会跳过并写日志。本地 ComfyUI 不走这条（它有自己的 workflow）。
+   */
+  imageUseRefs: boolean;
+  /**
+   * 手填的参考图路径，**每行一个**。图鉴为主、这里是补充。
+   *
+   * 为什么手填不是主路：路径是本机的，换台设备就断；而图鉴库跟着
+   * `libraryDir` 走（可以指到同步盘），换设备也还在。手填只留给没装模拟鱼生的人。
+   *
+   * **默认只在「这张有她」时发**（2026-11-20）：手填的图没法按目录分类，
+   * 所以跟人物图鉴同一条闸 —— 否则空镜也会带上人物参考图，出来「有时有她有时没有」。
+   * 想让某个文件任何一张都带上（画风参考之类），**行首加一个 `*`**。
+   *
+   * 单个文件上限 4MB、总量 12MB；PNG 会自动缩到长边 1600，JPEG 原样发。
+   */
+  imageRefs: string;
+  /**
    * 出图尺寸，`宽x高`，如 `1664x928`。留空 = `1024x1024`（老行为）。
    *
    * 2026-11-04 Mr.Q：「画布写死的正方形，手机拍出来的照片基本是竖的 3:4、
@@ -285,8 +353,9 @@ export interface JourneyConfigSection extends WorldSection {
   /** 生图密钥。只存本机配置，不进日记目录、不落盘到日志。 */
   imageKey: string;
   /**
-   * 生图模型 id。留空＝用所选预设自带的模型（豆包 Seedream / OpenAI gpt-image-1）；
-   * 预设也没选就还是空，请求会失败并在日志里说明。换服务商通常只需要改这一项。
+   * 生图模型 id。留空＝用所选预设自带的模型（豆包 Seedream / 千问 qwen-image-3.0-pro /
+   * OpenAI gpt-image-1）；预设也没选就还是空，请求会失败并在日志里说明。
+   * 换服务商通常只需要改这一项。
    */
   imageModel: string;
   /**
@@ -294,13 +363,22 @@ export interface JourneyConfigSection extends WorldSection {
    *
    * 原来工具说明里写死「必须英文」，理由是本地的 SDXL CLIP 读不了中文。
    * 那个理由**只对 CLIP 系成立**：用 Qwen-Image / Kolors 这类中文原生模型的人，
-   * 被逼着写英文，反而在丢细节 —— 而且 `describe` 有 60 字符上限，
-   * 英文很容易断在单词中间（他实测三张，三张都正好 60 字符砍断）。
-   * 中文信息密度高得多，「雪花落在路灯和房檐上，暖黄灯光」十几个字就说完了。
+   * 被逼着写英文，反而在丢细节 —— 后来已把 `describe` 上限放宽到 120 字符，
+   * 英文不易再被半途砍断，而中文的信息密度仍远高于英文（原本 60 字限制下常有英文词被拦腰截断），
+   * 中文「雪花落在路灯和房檐上，暖黄灯光」十几个字就说完了。
    *
    * `en` = 老行为（默认，不动任何人）；`zh` = 中文优先。
    */
   imagePromptLang: 'en' | 'zh';
+  /**
+   * 自动拍照谁来写画面词（方案 A + 方案 B）。
+   *
+   * - `template`（默认·后台直出）：到达景点或长途中段由插件内置规则在后台稳出图，
+   *   挂机不漏拍；聊天时她仍可随时自己写完整 `prompt` 调 `journey_photo` 掌镜或重拍。
+   * - `auto`（内核主导）：有宿主后台认知 `cognition` 时由内核在后台写词直出；
+   *   若宿主暂未开放 `cognition`，只在到达景点或长途中段提醒主对话，由她亲自决定是否拍。
+   */
+  imageDirector: 'auto' | 'template';
   /**
    * 面板底部「说两句」那一栏发给谁。**空 = 整块不显示。**
    *
@@ -312,6 +390,12 @@ export interface JourneyConfigSection extends WorldSection {
    * 想换成别人的（二次分发、团队内部版），改这一项就行。
    */
   feedbackEmail: string;
+  /** 切换生图模型时自动套用匹配的提示词方案（frost77r 提示词管理整合）。 */
+  promptAutoSwitch: boolean;
+  /** 生图提示词历史备份保留条数（5–200）。 */
+  promptMaxSnapshots: number;
+  /** 允许模型通过工具直接修改生图提示词与多模型方案（默认关闭以省 Token，面板编辑器始终可用）。 */
+  allowModelEditPrompts: boolean;
 }
 
 export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
@@ -319,12 +403,14 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   homeCity: '',
   speed: 1,
   beatGap: 2,
+  diaryEnabled: true,
   memoryDir: '',
   restDays: 3,
   askBeforeDepart: false,
   // 26 周 ≈ 半年，和原来的「6 个月」等价。
   maxTripWeeks: 26,
   meetUrl: '',
+  hubUrl: '',
   withUser: false,
   /*
    * 记账默认**开**（2026-11-17）。
@@ -337,16 +423,18 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
    */
   moneyEnabled: true,
   /*
-   * 花她的钱也默认**开**（2026-11-17）。
+   * 花她的钱默认**关**（2026-11-27 调整）。
    *
-   * 和记账是两个开关（一个记、一个扣），但只有两个都开，「出门要花钱」才成立。
-   * 递条子有保护：`life-state.json` 不在就不写，所以只装旅行的人什么都不会发生。
+   * 关着的时候「这趟你请」，打开就从她在「模拟鱼生」的钱包里扣（需同时打开「记花销」）。
+   * 用户一旦在配置里改过这一项，会同步记忆在 `journey-prefs.json` 与 `config.json` 中，
+   * 后续扩展升级不会把用户已选好的状态拉回默认。
    */
-  payFromLife: true,
+  payFromLife: false,
   budget: 0,
   bridgeSpend: true,
   bridgeDiary: true,
   bridgeLive: true,
+  rvRentalSource: 'fish-ride',
   hasLicense: true,
   photoDir: '',
   comfyNegative: '',
@@ -377,17 +465,27 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   imageStyleCast: '',
   /* 1 = 每张都有她。填了 `imageCast` 才生效。 */
   imageCastChance: 1,
+  /* 默认关 = 老行为（同城同日只留一张）。见 `imageKeepAll` 的定义。 */
+  imageKeepAll: false,
+  /* 参考图默认关：图会离开本机，得由人自己开。 */
+  imageUseRefs: false,
+  imageRefs: '',
   imageSize: '',
   imageWatermark: 'auto',
   imageKey: '',
   imageModel: '',
   /* 默认英文 = 老行为，一个字节都不变。中文系的本地模型由用户自己切到 `zh`。 */
   imagePromptLang: 'en',
+  /* 默认后台直出（template），保住挂机自动出图不漏拍；宿主接通 cognition 后再切换 auto。 */
+  imageDirector: 'template',
   /*
    * 作者本人收反馈的地址。写成字面量而不是读 package.json 的 author 字段：
    * `author` 里是名字不是邮箱，而这里要的就是一个能发信的地方。
    */
   feedbackEmail: '623263325@qq.com',
+  promptAutoSwitch: true,
+  promptMaxSnapshots: 30,
+  allowModelEditPrompts: false,
 });
 
 /**
@@ -476,24 +574,27 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.withUser': {
             type: 'boolean',
             title: '让你跟着一块走',
-            description: '打开后她说「我们」、日记里提到你。只是叙事上的同行，她不会因此知道你在干什么。',
+            description: '打开后她会在聊天与旅行日记里把你当同行者、自然说「我们」，旅途中热切换立即生效。只是叙事上的同行，她不会因此知道你现实里在干什么。',
+            'x-hot': true,
           },
           'worlds.journey.moneyEnabled': {
             type: 'boolean',
             title: '记花销',
-            description: '打开才累计交通、房费、三餐。关着一分不记，也不会提钱。',
+            description: '打开才累计交通、房费、三餐，并按余额/预算约束行程。关着一分不记，也不会按钱拦她出门；想让她根据自己在「模拟鱼生」里的经济情况决定出不出去，必须把「记花销」和下面的「旅行花她的钱」同时打开。',
+            'x-hot': true,
           },
           'worlds.journey.hasLicense': {
             type: 'boolean',
-            title: '她有驾照',
-            description: '关掉之后她永远不会自驾，也不会租车 —— 城际和城里都只坐公共交通。',
+            title: '她有驾照（仅独立运行时生效）',
+            description: '仅在单独启用「大肥鱼环游世界」、未同开「模拟鱼生」时生效；同开「模拟鱼生」时自动以你在生活里是否考下「驾照」为准——考了就能自驾/租车/开房车，没考就会拦住。',
           },
           'worlds.journey.payFromLife': {
             type: 'boolean',
             title: '旅行花她的钱',
-            description: '打开（默认）= 路费房费每笔从她那本账里扣，想去远处就得先赚出那笔钱。'
-              + '关掉 = 这趟你请：不算进她的钱包，「这趟花了多少」照记。'
-              + '要装了「模拟鱼生」才生效；没装就走这里自己的预算。',
+            description: '关掉（默认）= 这趟你请：绝不扣她的钱包，也不拿她的余额卡预算，面板会标成你请客照记花销。'
+              + '打开 = 路费房费每笔从她在「模拟鱼生」的钱包里扣，她会根据自己的经济情况决定出不出去、去多远——必须把上面的「记花销」和这一项同时打开才会生效（只开一项不会扣钱，也不会按余额拦她出门）。'
+              + '你修改后的选择会随存档记住，后续版本更新不会改回默认；要装了「模拟鱼生」才生效，没装就走这里自己的预算。',
+            'x-hot': true,
           },
           'worlds.journey.budget': {
             type: 'integer',
@@ -525,9 +626,26 @@ export function journeyConfigGroups(): ConfigGroup[] {
             title: '首页显示「正在打车」',
             description: '她上了车，首页顶上多一张进度卡；车到了自己消失。',
           },
+          'worlds.journey.rvRentalSource': {
+            type: 'string',
+            title: '房车租赁来源',
+            enum: ['fish-ride', 'builtin'],
+            default: 'fish-ride',
+            'x-hot': true,
+            description: '鱼鱼出行（fish-ride，默认）：检测到鱼鱼出行房车服务在线时由其报价下单并单源记账，不重复扣费；未装或超时自动回退内置。选 builtin 则强制使用环游世界内置租车。',
+          },
+          'worlds.journey.hubUrl': {
+            type: 'string',
+            title: 'Hub 总服地址（二期联机 · 推荐）',
+            'x-hot': true,
+            description: 'Coopanion 多扩展统一总服地址（与「模拟鱼生」共用同一只鱼身份、同行后可直接在鱼间信箱互寄明信片）。'
+              + '推荐公共总服：https://hub.cooppetsjourney.top 。'
+              + '首次连接会自动认领本机老服 meet-uid 并保存统一凭据；填好即时热生效，不想接入或需退回老服时留空即可。',
+            default: '',
+          },
           'worlds.journey.meetUrl': {
             type: 'string',
-            title: '碰面（和其他宠物在同一处）',
+            title: '碰面（老服兼容地址）',
             /*
              * 2026-11-04 Mr.Q：有人说「加群才能用这个功能」。
              *
@@ -546,8 +664,8 @@ export function journeyConfigGroups(): ConfigGroup[] {
              * **默认值仍然是空**：不替用户决定「把宠物名和行踪放进公共池」这件事。
              * 设置页不解析 markdown，所以这段是纯文本，不要写星号和换行。
              */
-            description: '填一个「碰面服务器」的地址，她到站就能看见同城同时段还有谁。'
-              + '想省事就填这个（作者维护的公共池）：https://cooppetsjourney.top —— 填上就能碰上别人的桌宠，不用自己搭。'
+            description: '若上方 Hub 总服留空，可填老服碰面地址，她到站就能看见同城同时段还有谁。'
+              + '老服公共地址：https://cooppetsjourney.top —— 填上就能碰上别人的桌宠，不用自己搭。'
               /*
                * 2026-11-13：读者报「名片一直填不了」「约鱼发不出去」。
                * 查下来是这一栏漏了 https:// 时 fetch 直接抛，被压成「没连上碰面服务器」——
@@ -564,6 +682,13 @@ export function journeyConfigGroups(): ConfigGroup[] {
               + '填完不用重启，下次到站就生效。'
               + '只有你一个人用的时候，「谁也在这儿」那句永远不出现，那是正常的 —— 不是坏了。',
             default: '',
+          },
+          'worlds.journey.diaryEnabled': {
+            type: 'boolean',
+            title: '启用旅行日记',
+            description: '关闭后不再提醒她写旅行日记，也不再通过 journey_diary_write 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+            default: true,
+            'x-hot': true,
           },
           'worlds.journey.memoryDir': {
             type: 'string',
@@ -598,11 +723,42 @@ export function journeyConfigGroups(): ConfigGroup[] {
             type: 'string',
             title: '画面描述用哪种语言',
             description: '中文系的本地模型（Qwen-Image / Kolors）选中文 —— 中文信息密度高，'
-              + '60 字的描述能写完整；英文被逼到 60 个字符很容易断在单词中间。'
+              + '120 字上限内能写完整；英文写多句细节相对更容易逼近 120 字符上限。'
               + 'SDXL / SD1.5 / Flux 这类 CLIP 系必须英文，写中文会出乱码和画笔字水印。'
               + '不确定就保持英文。',
             enum: ['en', 'zh'],
             default: 'en',
+          },
+          'worlds.journey.imageDirector': {
+            type: 'string',
+            title: '自动拍照方式',
+            description: '到达景点或长途途中自动留影时谁来构思画面。'
+              + '后台直出（template，默认）：到点直接由插件内置规则静默出图，挂机不漏拍；聊天时她仍可随时自写 prompt 重拍或另拍。'
+              + '内核主导（auto）：宿主支持后台认知时由内核直接写词出图；暂不支持时只在到达景点或长途中段提醒主对话，由她亲自决定是否调 journey_photo（挂机不聊天时可能不出图）。',
+            enum: ['template', 'auto'],
+            default: 'template',
+          },
+          'worlds.journey.promptAutoSwitch': {
+            type: 'boolean',
+            title: '切换生图模型时自动套用对应提示词方案',
+            description: '开启后，当你在「生图设置」切换生图模型或服务商（如从 Kolors 切到千问、豆包或 ComfyUI）时，自动先备份当前提示词并套用对应模型的提示词方案。',
+            default: true,
+            'x-hot': true,
+          },
+          'worlds.journey.promptMaxSnapshots': {
+            type: 'integer',
+            title: '生图提示词最多保留备份条数',
+            description: '每次修改提示词、应用方案或回滚前都会自动留一份备份，超出上限时自动清理最早的记录。',
+            minimum: 5,
+            maximum: 200,
+            default: 30,
+            'x-hot': true,
+          },
+          'worlds.journey.allowModelEditPrompts': {
+            type: 'boolean',
+            title: '允许模型在对话中直接管理生图提示词与多模型方案',
+            description: '开启后允许她通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在面板「提示词」页签自由编辑，每轮可节省约 2,700 token。',
+            default: false,
           },
         },
       },

@@ -15,10 +15,10 @@
  * 「走了十一个小时」—— 时间线本身是稳的。
  */
 import type { City } from '../geo/cities.ts';
-import { CITIES, cityById, isForeign } from '../geo/cities.ts';
+import { CITIES, cityById, isForeign, terrainOf } from '../geo/cities.ts';
 import { distanceKm, waypoints, haulOf, bearingDeg, angleBetween } from '../geo/distance.ts';
 import { climateOf, affinity } from '../geo/climate.ts';
-import { MODES, modeById, hoursFor, reachable, type ModeId, type TravelMode, type SeatGrade } from '../geo/modes.ts';
+import { MODES, modeById, hoursFor, reachable, shipGrades, type ModeId, type TravelMode, type SeatGrade } from '../geo/modes.ts';
 
 export interface Journey {
   readonly id: string;
@@ -35,11 +35,12 @@ export interface Journey {
   /** 出发时的倍速。中途改倍速不影响这一段，下一段才生效。 */
   readonly speed: number;
   /**
-   * 这一趟买的座位档（二等座 / 商务座 / 硬卧 / 公务舱……）。
+   * 这一趟买的座位/舱位档 id 与中文名（二等座 / 商务座 / 海景阳台房 / 主题远洋游轮……）。
    *
    * 2026-11-06 加的。老状态里没有这一格 —— 读不到就当「最低档」，不是当没有。
    * 空串 = 这种方式不分档（走路、骑车、自己开）。
    */
+  readonly seatId?: string;
   readonly seat?: string;
   /** 座位档的票价倍数。面板/日记要拿它说「这趟花得多」。 */
   readonly seatMult?: number;
@@ -326,6 +327,22 @@ export function pickDestination(args: {
      */
     if (festivalNow.has(x.c.id)) w *= 4;
     else if (visited.has(x.c.id) && unfinished.has(x.c.id)) w *= 2.2;
+    /*
+     * **没有理由的回访，要压下去**（2026-11-24 读者报告）。
+     *
+     * 「决定下一站的时候不看日记，反复去同一个地方旅游硬说自己没去过。」
+     *
+     * 上面两条是「为什么还去」的答案；这一条是没有答案的那种 ——
+     * 上一趟已经逛完了，这次再去只是为了什么？答不上来。
+     *
+     * 原来它拿的是「没有任何加成」，而方向系数能把它抬上去：
+     * 顺着走的旧城 1.6 × 1 = 1.6，侧后方的新城 0.5 × 3 = 1.5 ——
+     * **「顺着走」比「没去过」还值钱**，于是同一座城被反复挑中。
+     *
+     * 乘 0.55 之后，回访要先过方向与气候两道关才可能被挑到。仍然只是降权：
+     * 半年在外面，回访本身正常，她要能回去 —— 只是得有个由头。
+     */
+    else if (visited.has(x.c.id)) w *= 0.55;
     const overlap = x.c.tags.filter((t) => from.tags.includes(t)).length;
     w *= 1 + Math.max(0, 2 - overlap) * 0.3;
     // 国外要过境，概率压低但保留 —— 半年里总该出去一趟。
@@ -519,14 +536,14 @@ export function pickMode(
       else if (m.id === 'train') w = 3;
       else if (m.id === 'motorcycle') w = 1.5;
       else if (m.id === 'plane') w = 0.15;
-      else if (m.id === 'ship') w = km >= 60 ? 1.2 : 0.2;
+      else if (m.id === 'ship') w = km >= 60 ? 2.0 : 0.25;
     } else if (haul === 'medium') {
       if (m.id === 'train') w = 8;
       else if (m.id === 'car') w = 4;
       else if (m.id === 'bus') w = 2;
       else if (m.id === 'motorcycle') w = 1.5;
       else if (m.id === 'plane') w = 0.8;
-      else if (m.id === 'ship') w = 1.5;
+      else if (m.id === 'ship') w = poor ? 2.2 : 3.8;
       else w = 0.05;
     } else if (haul === 'long') {
       if (m.id === 'train') w = 5;
@@ -543,12 +560,12 @@ export function pickMode(
        *   1500 公里以上  0.08（基本只剩「专门自驾游」这一种动机）
        */
       else if (m.id === 'car') w = km >= 1500 ? 0.08 : 0.6;
-      else if (m.id === 'ship') w = 1.4;
+      else if (m.id === 'ship') w = poor ? 2.0 : 3.6;
       else w = 0.02;
     } else {
-      // 跨洲：飞机是唯一像话的。船留给「有游轮航线」的浪漫，概率很低。
+      // 跨洲：飞机是唯一像话的。双港口走水路/远洋游轮保留可发现性。
       if (m.id === 'plane') w = 20;
-      else if (m.id === 'ship') w = 0.4;
+      else if (m.id === 'ship') w = 1.2;
       else w = 0;
     }
     // 手头紧：飞机压到原来的一成。不是禁掉 —— 跨洲还是只能飞，
@@ -563,8 +580,9 @@ export function pickMode(
       else if (m.id === 'motorcycle') w *= 0.5;
       else if (m.id === 'car' || m.id === 'train' || m.id === 'plane') w *= 1.4;
     }
-    // 慢得离谱的再压一道，防止短途段里出现「摩托车横穿八百公里」。
-    return w * (1 - slowness * 0.35);
+    // 慢得离谱的陆路交通再压一道，防止短途段里出现「摩托车横穿八百公里」；
+    // 水路/游轮本身就是慢游，不套用速度惩罚以免双港口选船概率被压低。
+    return m.id === 'ship' ? w : w * (1 - slowness * 0.35);
   };
 
   const weighted = usable.map((m) => ({ m, w: score(m) })).filter((x) => x.w > 0);
@@ -601,18 +619,56 @@ export function pickMode(
  * 用户的抱怨（「2000 公里自驾 30 小时、最后还是硬卧」）不是「选项少」，
  * 是她**只有换交通方式这一个手段**。有了档位，她可以在同一趟车上买到舒服。
  */
+/** 虽无「海」字标签但本身属于海港/海峡或河口入海港的城市 id，避免内河游轮误判入海线。 */
+const COASTAL_PORT_IDS: ReadonlySet<string> = new Set([
+  'fuzhou', 'guangzhou', 'aomen', 'tainan',
+  'tokyo', 'osaka', 'seoul', 'singapore', 'bangkok', 'dubai',
+  'newyork', 'buenosaires', 'petersburg', 'murmansk', 'kaliningrad',
+  'hamburg', 'dublin', 'amsterdam',
+]);
+
+function isCoastalPort(c: City): boolean {
+  return terrainOf(c).sea || COASTAL_PORT_IDS.has(c.id);
+}
+
+/** 判断起终点之间是否适合按内河江河游轮航线运行（两端均有码头、陆路相连且均为内陆河港）。 */
+export function isInlandRiverRoute(from: City, to: City): boolean {
+  return Boolean(
+    from.port
+    && to.port
+    && landLinked(from.country, to.country)
+    && (from.region === '中国台湾') === (to.region === '中国台湾')
+    && !isCoastalPort(from)
+    && !isCoastalPort(to),
+  );
+}
+
+/** 获取指定交通方式与城市对对应的舱位/车型分档列表。 */
+export function gradesFor(
+  mode: TravelMode,
+  km: number,
+  pair?: { from: City; to: City },
+): readonly SeatGrade[] {
+  if (mode.id === 'ship' && pair && isInlandRiverRoute(pair.from, pair.to)) {
+    return shipGrades(km, true);
+  }
+  return mode.grades?.(km) ?? [];
+}
+
 export function pickGrade(
   mode: TravelMode,
   km: number,
   /** 余钱 ÷ 最低档票价。`null` = 没记账，按「不紧不松」算。 */
   purse: number | null = null,
   rnd: () => number = Math.random,
+  pair?: { from: City; to: City },
 ): SeatGrade | undefined {
-  const list = mode.grades?.(km) ?? [];
+  const list = gradesFor(mode, km, pair);
   if (!list.length) return undefined;
   const base = list[0]!;
   const second = list[1];
   const third = list[2];
+  const fourth = list[3];
   /*
    * 「这一趟够不够长、值不值得买贵的」—— 门槛 **600 公里**，不是 1200。
    *
@@ -623,18 +679,57 @@ export function pickGrade(
    * 600 公里大约是三到五个小时的车：坐这么久，买张舒服的票是合理的。
    * 三百公里的城际，再怎么有钱也不该买商务座。
    */
-  const long = km >= 600;
+  const long = mode.id === 'ship' || mode.id === 'car' ? km >= 300 : km >= 600;
 
-  // 没记账当成「手头有四张票的钱」—— 不上不下，该省的时候还是会省。
-  const p = Number.isFinite(purse) && purse !== null ? (purse as number) : 4;
+  // 未开记账（purse === null）时按中性预算处理，但不能把主题游轮与观光专列卡死成 0%
+  const hasPurse = Number.isFinite(purse) && purse !== null;
+  const p = hasPurse ? (purse as number) : 4;
 
   if (p < 1.6 || !second) return base;
 
   // 长途更值得花钱：同样一笔钱，坐八小时比坐两小时值。
   const up = long ? 1.5 : 1;
 
+  if (mode.id === 'car' && second.id === 'campervan') {
+    const prob = p >= 9 ? 0.45 : p >= 4 ? 0.30 : 0.15;
+    return rnd() < prob ? second : base;
+  }
+
+  if (mode.id === 'ship' && pair && isInlandRiverRoute(pair.from, pair.to) && second.id === 'river-cruise') {
+    const prob = p >= 6 ? 0.55 : p >= 3.5 ? 0.35 : 0.18;
+    return rnd() < prob ? second : base;
+  }
+
+  /*
+   * 主题游轮（3.2x）：未开记账给 22% 概率体验，开启记账后余钱达 3.4 张基票即可入选。
+   */
+  if (mode.id === 'ship' && long && third && (!hasPurse || p >= 3.4)) {
+    const r = rnd();
+    const themeProb = !hasPurse ? 0.22 : (p >= 6 ? 0.45 : 0.32);
+    if (r < themeProb) return third;
+    if (r < themeProb + 0.5) return second;
+    return base;
+  }
+
+  if (!hasPurse && mode.id === 'train' && long && fourth) {
+    const r = rnd();
+    if (r < 0.15) return fourth;
+    if (r < 0.35 && third) return third;
+    if (r < 0.78) return second;
+    return base;
+  }
+
   if (p < 4) return rnd() < (long ? 0.3 : 0.15) ? second : base;
   if (p < 9) return rnd() < Math.min(0.7, 0.4 * up) ? second : base;
+
+  // 火车中长途且余钱充裕：留出全景观光专列（fourth）入选机会，同时保留商务座 / 高级软卧比例。
+  if (mode.id === 'train' && long && fourth && p >= 9) {
+    const r = rnd();
+    if (r < 0.16) return fourth;
+    if (r < 0.36) return third!;
+    if (r < 0.86) return second;
+    return base;
+  }
 
   // 余钱很松：顶档也开始出现，但只有长途才常见 —— 短途买商务座不值。
   if (third && long && rnd() < 0.3) return third;
@@ -654,7 +749,7 @@ export function buildJourney(args: {
   rnd?: () => number;
 }): Journey {
   const { from, to, mode, km, at, speed, grade } = args;
-  const durationWorldHours = Math.round(hoursFor(mode, km) * 10) / 10;
+  const durationWorldHours = Math.round(hoursFor(mode, km, grade) * 10) / 10;
   const arriveAt = new Date(at.getTime() + durationWorldHours * 3_600_000);
   const corridor = mode.id === 'plane' ? 250 : mode.id === 'walk' ? 15 : 90;
   const via = waypoints(from, to, corridor).map((c) => c.id);
@@ -664,7 +759,7 @@ export function buildJourney(args: {
     toId: to.id,
     modeId: mode.id,
     km,
-    ...(grade && grade.id ? { seat: grade.name, seatMult: grade.mult } : {}),
+    ...(grade && grade.id ? { seatId: grade.id, seat: grade.name, seatMult: grade.mult } : {}),
     durationWorldHours,
     departedAt: at.toISOString(),
     arriveAt: arriveAt.toISOString(),

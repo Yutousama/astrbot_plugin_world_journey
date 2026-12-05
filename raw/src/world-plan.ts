@@ -23,14 +23,14 @@ import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './musi
 import { rollTrouble } from './easter.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
-import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type BeatKind } from './plan/dayplan.ts';
+import { planDay, fmtHour, pickFood, CAR_TIERS, type Beat, type DayPlan, type BeatKind } from './plan/dayplan.ts';
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
-  rollLodging, rerollLodging, withHotel, lodgingLabel,
+  rollLodging, rerollLodging, pickAffordableNicerLodging, withHotel, lodgingLabel, camperLodging,
   type Lodging, type LodgingWant,
 } from './plan/lodging.ts';
 import { HotelDirectory } from './geo/hotels.ts';
@@ -51,13 +51,17 @@ import {
 import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
-import { hotelNightOptions, spotRideOptions } from './plan/leisure.ts';
+import { hotelNightLifeEffect, hotelNightOptions, inferHotelActionFromText, spotRideOptions } from './plan/leisure.ts';
 import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
   type LiveRide, type RideNotice,
 } from './bridge.ts';
+import {
+  requestRvQuote, requestRvBook, requestRvReturn,
+  type RvBookData,
+} from './rv-bridge.ts';
 import { DiaryStore, type DiaryEntry } from './diary.ts';
 import {
   TravelMemoryStore, metPet, setPetImpression, setTaste, tasteSummary, emptyTaste,
@@ -96,7 +100,8 @@ import {
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines, clockInText,
-  pilgrimNote, beatText,
+  pilgrimNote, beatText, lifeBusyUntilFromView, lifeNeedsCareFromView,
+  type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
 
@@ -112,6 +117,191 @@ export * from './helpers.ts';
  * 判据：**容差是给口误留的，不是给「差不多那个意思」留的。**
  */
 export const SLOT_NEAR_HOURS = 0.25;
+
+export interface LifeSyncInput {
+  /** 当地小数小时（例如 9.25 = 09:15） */
+  readonly localNow: number;
+  /** 已经推出去的最大节点时刻，<= pushedAt 的历史节点绝对不改 */
+  readonly pushedAt: number | null;
+  /** 若 life 正在睡觉或做独占动作，该动作预计结束的当地小数小时 */
+  readonly busyUntilHour: number | null;
+  /** 正在进行的 life 动作 id（如 'wash' / 'sleep' / 'eat'） */
+  readonly busyActId?: string;
+  /** 是否在酒店/室内进行生活动作（sleep/nap/wash/spa/tidy/cook） */
+  readonly isHotelAct?: boolean;
+  /** 生理需求低于 30（饱腹/清爽/精力任一） */
+  readonly needsCare: boolean;
+}
+
+const HOTEL_ONLY_LIFE_ACTS = new Set(['sleep', 'nap', 'wash', 'spa', 'tidy', 'cook']);
+const BOUNDARY_KINDS = new Set<BeatKind>(['lunch', 'dinner', 'hotel', 'night', 'sleep']);
+
+const ceilToMin = (h: number): number => Math.ceil(Math.round(h * 6000) / 100) / 60;
+
+/**
+ * 生理需求优先：按生活层状态调整今天尚未发生的旅行日程。
+ *
+ * 三条规则：
+ * 1. 历史红线：<= pushedAt 的已推节点绝不修改。
+ * 2. 独占占用 / 生理需求低时：还没出发的「通勤 + 景点」出门块往后顺延；
+ *    若顺延后撞上正餐/回酒店边界且剩余游玩不足半小时，则取消该波出门，不挤到半夜。
+ * 3. 人已回酒店洗漱/睡觉时：若还落在某景点的区间内，截断该景点并移除后续中段插话。
+ */
+export function adjustPlanForLife(
+  plan: DayPlan,
+  input: LifeSyncInput,
+): { plan: DayPlan; changed: boolean; droppedSpots: string[] } {
+  if ((input.busyUntilHour === null || !(input.busyUntilHour > input.localNow)) && !input.needsCare) {
+    return { plan, changed: false, droppedSpots: [] };
+  }
+  const minMutableAt = input.pushedAt ?? -Infinity;
+  const beats: Beat[] = plan.beats.map((b) => ({ ...b }));
+  let changed = false;
+  const droppedSpots: string[] = [];
+
+  /*
+   * 1. 若还在清晨/白天睡懒觉且当晚 22 点前醒来，跳过没发生的日出、把起床挪到醒来时。
+   *    夜间入睡跨夜到明早时（busyUntilHour 映射成 23.95 或 >= 22），绝不把早上起床改到 23:57。
+   */
+  if (input.busyActId === 'sleep' && input.busyUntilHour !== null && input.busyUntilHour < 22 && input.localNow < 18) {
+    for (let i = beats.length - 1; i >= 0; i--) {
+      const b = beats[i]!;
+      if (b.at <= minMutableAt) continue;
+      if (b.kind === 'sunrise' && b.at < input.busyUntilHour) {
+        beats.splice(i, 1);
+        changed = true;
+      } else if (b.kind === 'wake' && b.at < input.busyUntilHour) {
+        beats[i] = { ...b, at: ceilToMin(input.busyUntilHour) };
+        changed = true;
+      }
+    }
+  }
+
+  /* 2. 人已在生活层开启酒店独占动作（洗澡/睡觉/做饭等），截断仍在进行的景点区间。 */
+  const isHotelAct = Boolean(input.isHotelAct || (input.busyActId && HOTEL_ONLY_LIFE_ACTS.has(input.busyActId)));
+  if (isHotelAct) {
+    for (let i = 0; i < beats.length; i++) {
+      const b = beats[i]!;
+      if (b.kind === 'activity' && b.until !== undefined && b.at <= input.localNow && input.localNow < b.until) {
+        const cutAt = Math.max(b.at + 0.02, ceilToMin(input.localNow));
+        if (cutAt < b.until) {
+          beats[i] = { ...b, until: cutAt };
+          changed = true;
+        }
+        for (let j = beats.length - 1; j > i; j--) {
+          const sub = beats[j]!;
+          if (sub.at <= minMutableAt) continue;
+          if (sub.at > b.at && sub.at <= b.until && ((sub.kind === 'activity' && sub.until === undefined) || sub.kind === 'beat')) {
+            beats.splice(j, 1);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  /* 3. 识别未开始的出门块（commute + 主 activity + 附属节点）并顺延/退让。 */
+  type OutingBlock = { indices: number[]; commuteIdx: number | null; actIdx: number };
+  const blocks: OutingBlock[] = [];
+  for (let i = 0; i < beats.length; i++) {
+    const b = beats[i]!;
+    if (b.at <= minMutableAt) continue;
+    if (b.kind === 'commute') {
+      const nextActIdx = beats.findIndex((x, idx) => idx > i && x.kind === 'activity' && x.until !== undefined);
+      if (nextActIdx > i) {
+        const act = beats[nextActIdx]!;
+        const indices = [i];
+        for (let k = i + 1; k < beats.length; k++) {
+          const sub = beats[k]!;
+          if (k === nextActIdx) {
+            indices.push(k);
+          } else if (sub.at > act.at && act.until !== undefined && sub.at <= act.until
+            && ((sub.kind === 'activity' && sub.until === undefined) || sub.kind === 'beat')) {
+            indices.push(k);
+          }
+        }
+        blocks.push({ indices, commuteIdx: i, actIdx: nextActIdx });
+        i = Math.max(i, ...indices);
+      }
+    } else if (b.kind === 'activity' && b.until !== undefined) {
+      const prevIsCommute = i > 0 && beats[i - 1]!.kind === 'commute';
+      if (!prevIsCommute) {
+        const indices = [i];
+        for (let k = i + 1; k < beats.length; k++) {
+          const sub = beats[k]!;
+          if (sub.at > b.at && sub.at <= b.until
+            && ((sub.kind === 'activity' && sub.until === undefined) || sub.kind === 'beat')) {
+            indices.push(k);
+          }
+        }
+        blocks.push({ indices, commuteIdx: null, actIdx: i });
+        i = Math.max(i, ...indices);
+      }
+    }
+  }
+
+  const dropSet = new Set<number>();
+  for (const blk of blocks) {
+    const firstBeat = beats[blk.indices[0]!]!;
+    const mainAct = beats[blk.actIdx]!;
+    if (firstBeat.at <= minMutableAt) continue;
+    /* 已经推出且正在景点内（且未在酒店动作中）：不倒回去平移正在逛的景点。 */
+    if (mainAct.at <= input.localNow && mainAct.at <= minMutableAt) continue;
+
+    let targetStart: number | null = null;
+    let byCare = false;
+    if (input.busyUntilHour !== null && input.busyUntilHour > input.localNow) {
+      const busyTarget = ceilToMin(input.busyUntilHour + 5 / 60);
+      if (firstBeat.at < busyTarget) targetStart = busyTarget;
+    } else if (input.needsCare && !firstBeat.careDeferred && firstBeat.at - input.localNow <= 0.25) {
+      // 生理需求低时只向后锚定顺延一次，不再每拍无限连环推迟导致景点被隐形吃掉。
+      targetStart = ceilToMin(Math.max(firstBeat.at, input.localNow) + 0.5);
+      byCare = true;
+    }
+
+    if (targetStart === null || !(targetStart > firstBeat.at + 1e-4)) continue;
+
+    const lastIdx = Math.max(...blk.indices);
+    const boundary = beats.find((x, idx) => idx > lastIdx && BOUNDARY_KINDS.has(x.kind));
+    const hardStop = boundary ? boundary.at : 21.5;
+    const delta = targetStart - firstBeat.at;
+    const newActStart = mainAct.at + delta;
+
+    if (newActStart >= hardStop - 0.5 || targetStart >= 22.0) {
+      for (const idx of blk.indices) dropSet.add(idx);
+      const spotName = mainAct.spot ?? mainAct.what;
+      if (spotName && !droppedSpots.includes(spotName)) droppedSpots.push(spotName);
+      changed = true;
+      continue;
+    }
+
+    const oldUntil = mainAct.until!;
+    const newUntil = Math.min(oldUntil + delta, hardStop - 0.25);
+    for (const idx of blk.indices) {
+      const cur = beats[idx]!;
+      const shiftedAt = Math.round((cur.at + delta) * 6000) / 6000;
+      const deferredMark = byCare ? { careDeferred: true } : {};
+      if (idx === blk.actIdx) {
+        beats[idx] = { ...cur, ...deferredMark, at: shiftedAt, until: Math.round(newUntil * 6000) / 6000 };
+      } else if (shiftedAt >= newUntil && cur.kind !== 'commute') {
+        dropSet.add(idx);
+      } else {
+        beats[idx] = { ...cur, ...deferredMark, at: shiftedAt };
+      }
+    }
+    changed = true;
+  }
+
+  if (!changed) return { plan, changed: false, droppedSpots };
+  const finalBeats = beats
+    .filter((_, idx) => !dropSet.has(idx))
+    .sort((a, b) => a.at - b.at);
+  return {
+    plan: { ...plan, beats: finalBeats },
+    changed: true,
+    droppedSpots,
+  };
+}
 
 export const planMethods: Record<string, any> = {
   /** 在这个城市已经待了几天。按「到达这里的时刻」算，不按整趟旅行算。 */
@@ -306,15 +496,19 @@ export const planMethods: Record<string, any> = {
       && this.st.lodging.stayKey === stayKey
       ? (this.st.lodging.value as unknown as Lodging)
       : null;
+    const isCamperMode = !override && !pinned && !this.plan?.lodging && Boolean(this.st.car?.camper);
     let base = override
       ?? pinned
       ?? this.plan?.lodging
       // 最后一个参数：出了国就换那一套房型词（「县城宾馆」不该出现在柏林）。
       // 最后两个参数：出了国就换那一套房型词；地形决定「山景/海景/湖景」能不能开。
-      ?? rollLodging(seededRandom(seed), this.isTight(), c.priceIdx, this.purseRich(),
-        c.country !== 'CN', terrainOf(c));
+      ?? (isCamperMode
+        ? camperLodging(c.priceIdx, c.country !== 'CN', terrainOf(c))
+        : rollLodging(seededRandom(seed), this.isTight(), c.priceIdx, this.purseRich(),
+          c.country !== 'CN', terrainOf(c)));
     /* 旧存档缺设施就补一次（见 healLodgingFacts）。补上就地用，也写回盘。 */
-    const heal = this.healLodgingFacts(base, c.id);
+    const isCamperLodging = base.kind === '房车营地露营过夜';
+    const heal = isCamperLodging ? { healed: false, lod: base } : this.healLodgingFacts(base, c.id);
     if (heal.healed) base = heal.lod;
     /*
      * **先看本地真数据，再退回联网查。**（2026-11-09）
@@ -327,10 +521,12 @@ export const planMethods: Record<string, any> = {
      * 用户已经被「名字猜档次」坑过两次（「汝阳轩源大酒店」二钻 92 块），
      * 所以有真数据时必须用真数据。
      */
-    const facts = factsFor(c.id);
+    const facts = isCamperLodging ? [] : factsFor(c.id);
     // 已经挂过真名的房型不必再查一次（同一个地方住几天就是同一家）。
-    const pois = base.name ? null : (facts.length ? facts : await this.hotels.hotels(c));
-    const lodging = withHotel(base, pois, seededRandom(`${seed}|hotel`), c.priceIdx, c.country !== 'CN');
+    const pois = (isCamperLodging || base.name) ? null : (facts.length ? facts : await this.hotels.hotels(c));
+    const lodging = isCamperLodging
+      ? base
+      : withHotel(base, pois, seededRandom(`${seed}|hotel`), c.priceIdx, c.country !== 'CN');
     /*
      * 定下来就记住。`override` 是用户明确要求换（`journey_lodging`），要覆盖旧的。
      * 只有这两种情况写盘 —— 普通重算不写，免得每次重建都落一次文件。
@@ -377,7 +573,7 @@ export const planMethods: Record<string, any> = {
      *
      * 拉不到就是空数组，plan 里也就没有那一句。**不硬凑。**
      */
-    const meet = this.meetOptions();
+    const meet = typeof this.meetOptionsAsync === 'function' ? await this.meetOptionsAsync() : this.meetOptions();
     const slot = slotOf(startHour || 8);
     /*
      * 邻居和邀约**一起拉**，不串行。
@@ -393,6 +589,24 @@ export const planMethods: Record<string, any> = {
       meet ? listInvites(meet, c.id) : Promise.resolve({ ok: true as const, list: [] }),
     ]);
     this.lastMeetOk = meet ? board.ok : null;
+    if (meet) {
+      const real = this.realNow().getTime();
+      if (board.ok) {
+        /*
+         * 排表这一次也把结果交给 `nearbyProbe`（2026-11-20 回补）。
+         *
+         * 不接的话：六秒后 `tick()` 里的探针还会再打一次 `/sight`（同一分钟第二枪），
+         * 而且面板要从两次请求里各取一半 —— 名单来自这次、`here` 来自那次。
+         */
+        this.noteNeighbors(c.id, moment.dateKey, board, real);
+      } else {
+        /*
+         * 失败要占住退避位。不占的话 `refreshMeetIfDown` 看 `meetRetryAt === 0`
+         * 会当「从没试过」，同一轮 tick 里立刻补第三枪，2 分钟那档退避被整档跳过。
+         */
+        this.meetRetryAt = real;
+      }
+    }
     const neighbors = board.list;
     /*
      * **她发出去的邀约，有人接了没有。**
@@ -511,15 +725,35 @@ export const planMethods: Record<string, any> = {
      */
     const patched = this.applyPlanPatches(fresh, c.id, moment.dateKey);
     const pushedAt = this.lastPushedAt(moment.dateKey);
+    const lodgingChanged = Boolean(
+      prevPlan
+      && (prevPlan.lodging?.name !== patched.lodging?.name || prevPlan.lodging?.price !== patched.lodging?.price),
+    );
+    const pendingKeys = new Set(
+      [...this.pendingBeats.values()].filter((key: string) => key.startsWith(`${fresh.dateKey}|`)),
+    );
     this.plan = prevPlan && prevPlan.dateKey === fresh.dateKey && pushedAt !== null
       ? {
           ...patched,
           beats: [
-            ...prevPlan.beats.filter((b) => b.at <= pushedAt),
+            ...prevPlan.beats
+              .filter((b) => b.at <= pushedAt)
+              .map((b) => {
+                // 尚未真投递的 deferred 节点或因 changeLodging() 换店的 hotel 节点，不再锁定旧文案
+                const isPendingBeat = pendingKeys.has(`${fresh.dateKey}|${b.kind}|${b.at}`);
+                if (isPendingBeat || (lodgingChanged && b.kind === 'hotel')) {
+                  return patched.beats.find((nb) => nb.kind === b.kind && nb.at === b.at)
+                    ?? (b.kind === 'hotel' ? patched.beats.find((nb) => nb.kind === 'hotel') : undefined)
+                    ?? b;
+                }
+                return b;
+              }),
             ...patched.beats.filter((b) => b.at > pushedAt),
           ],
         }
       : patched;
+
+    await this.syncPlanWithLife?.(now, c);
 
     /* 上报「我在这儿」。不 await —— 报不上去也不该拖慢她这一天。 */
     if (meet) {
@@ -598,6 +832,63 @@ export const planMethods: Record<string, any> = {
   },
 
 
+  /** 依据生活层（life-public.json）实时安排与生理需求调整当天尚未发生的行程。 */
+  async syncPlanWithLife(now: Date, city: City, preReadSch?: LifeScheduleView | null): Promise<boolean> {
+    if (!this.plan || this.st.phase !== 'staying') return false;
+    const moment = localMoment(now, city.tz);
+    if (this.plan.dateKey !== moment.dateKey) return false;
+    if (this.st.rest && this.st.rest.dateKey === moment.dateKey) return false;
+
+    const sch = preReadSch !== undefined ? preReadSch : (this.readLifeSchedule?.() ?? null);
+    if (!sch) return false;
+
+    const realNowMs = this.realNow().getTime();
+    const speed = this.speedNow();
+    const busyUntilMs = lifeBusyUntilFromView(sch, realNowMs);
+    let busyUntilHour: number | null = null;
+    if (busyUntilMs > realNowMs) {
+      const endWorld = new Date(now.getTime() + (busyUntilMs - realNowMs) * speed);
+      const endMoment = localMoment(endWorld, city.tz);
+      busyUntilHour = endMoment.dateKey === moment.dateKey ? endMoment.decimal : 23.95;
+    }
+
+    const busyActId = sch.asleepUntilMs > realNowMs
+      ? 'sleep'
+      : (sch.activity?.occupiesPlace ? sch.activity.id : undefined);
+    const care = lifeNeedsCareFromView(sch);
+    const needsCare = Boolean(care);
+    const isHotelAct = Boolean(
+      sch.asleepUntilMs > realNowMs
+      || (sch.activity?.occupiesPlace && HOTEL_ONLY_LIFE_ACTS.has(sch.activity.id)),
+    );
+
+    const res = adjustPlanForLife(this.plan, {
+      localNow: moment.decimal,
+      pushedAt: this.lastPushedAt(moment.dateKey),
+      busyUntilHour,
+      busyActId,
+      isHotelAct,
+      needsCare,
+    });
+    if (!res.changed) return false;
+
+    this.plan = res.plan;
+    if (res.droppedSpots.length > 0) {
+      const reason = busyUntilHour !== null
+        ? (sch.asleepUntilMs > realNowMs ? '还在补觉' : `正在「${sch.activity?.label ?? '忙生活里的事'}」`)
+        : (care ? care.reasons.join('、') : '临时腾不出时间');
+      const spots = res.droppedSpots.join('、');
+      await this.push(
+        'journey.plan',
+        `plan-drop-${moment.dateKey}-${spots}`,
+        `因为${reason}，原本安排的「${spots}」时间赶不上了，这一段先不去。`,
+        'debounce',
+      );
+    }
+    return true;
+  },
+
+
   async advanceBeats(now: Date, city: City, localNow: number, dateKey: string): Promise<void> {
     const plan = this.plan;
     if (!plan) return;
@@ -616,10 +907,83 @@ export const planMethods: Record<string, any> = {
     const key = `${dateKey}|${last.kind}|${last.at}`;
     if (key === this.st.lastBeatKey) return;
 
-    const skipped = due.filter((b) => `${dateKey}|${b.kind}|${b.at}` !== this.st.lastBeatKey).length - 1;
+    const prevKey = this.st.lastBeatKey;
+    const skipped = due.filter((b) => `${dateKey}|${b.kind}|${b.at}` !== prevKey).length - 1;
 
     this.st = { ...this.st, lastBeatKey: key };
     this.persist();
+
+    /* 计算本次新跨过的节拍：同一天从 prevKey 往后切（含跨进睡点前的晚饭/洗浴）；跨天/首次只结算当前节拍，不回溯堆积。 */
+    let newlyDue = [last];
+    if (prevKey && prevKey.startsWith(`${dateKey}|`)) {
+      const prevIdx = due.findIndex((b) => `${dateKey}|${b.kind}|${b.at}` === prevKey);
+      if (prevIdx >= 0) {
+        newlyDue = due.slice(prevIdx + 1);
+      } else {
+        const prevAt = Number(prevKey.split('|')[2]);
+        if (Number.isFinite(prevAt)) {
+          const after = due.filter((b) => b.at > prevAt);
+          if (after.length) newlyDue = after;
+        }
+      }
+      if (newlyDue.length > 6) newlyDue = newlyDue.slice(-4);
+    }
+
+    /*
+     * 旅行节点反哺 life 五维（不扣钱，请客模式同样生效）必须在 `sleep`/`arrive` 提前 return 之前执行，
+     * 否则跨过晚饭、洗澡直接进入睡点时会把前面的真实生理恢复全部吞掉。
+     */
+    const tier = plan.lodging?.tier ?? 'budget';
+    const hasMate = Boolean(this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === city.id);
+    const lifeSch = this.readLifeSchedule?.();
+    const skipFood = Boolean(
+      (lifeSch?.vitals?.food !== null && lifeSch?.vitals?.food !== undefined && lifeSch.vitals.food >= 88)
+      || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
+    );
+    for (const b of newlyDue) {
+      if (b.kind === 'breakfast') {
+        const vitalsDelta = skipFood
+          ? { social: hasMate ? 5 : 2 }
+          : { food: 22, social: hasMate ? 5 : 2 };
+        this.queueLifeEffect?.('旅途早饭', { vitalsDelta });
+      } else if (b.kind === 'lunch' || b.kind === 'dinner') {
+        const richMeal = tier === 'luxury' || this.purseRich();
+        const vitalsDelta = skipFood
+          ? { social: hasMate ? 8 : 2 }
+          : { food: richMeal ? 36 : 30, social: hasMate ? 8 : 2 };
+        this.queueLifeEffect?.('旅途正餐', {
+          vitalsDelta,
+          ...(richMeal ? { moodlet: { text: '在当地吃了顿顺口的好饭', kind: 'good', hours: 3 } } : {}),
+        });
+      } else if (b.kind === 'activity') {
+        const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(b.what ?? '');
+        const activitySocial = hasMate ? 16 : (socialBeat ? 6 : 3);
+        this.queueLifeEffect?.('逛景点', {
+          vitalsDelta: { fun: 14, social: activitySocial },
+        });
+      } else if (b.kind === 'hotel') {
+        const act = b.hotelAction
+          ? { what: b.hotelAction, label: b.hotelLabel ?? '' }
+          : inferHotelActionFromText(b.what ?? '');
+        if (act) {
+          const eff = hotelNightLifeEffect(act.what, act.label, tier);
+          this.queueLifeEffect?.(eff.note, {
+            vitalsDelta: eff.vitalsDelta,
+            ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
+            ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
+          });
+        } else {
+          const hotelBonus = tier === 'luxury'
+            ? { clean: 18, energy: 8 }
+            : tier === 'view'
+              ? { clean: 15, energy: 5 }
+              : tier === 'comfort'
+                ? { clean: 12, energy: 3 }
+                : { clean: 10 };
+          this.queueLifeEffect?.('回酒店落脚歇息', { vitalsDelta: hotelBonus });
+        }
+      }
+    }
 
     // 阈值给 5。
     //
@@ -637,42 +1001,66 @@ export const planMethods: Record<string, any> = {
     //   `arrive` —— 由 `journey.arrive` 事件负责，再推一遍就是同一件事说两遍。
     if (last.kind === 'sleep' || last.kind === 'arrive') return;
     const trigger: TriggerMode = last.kind === 'hotel' || last.kind === 'sunrise' ? 'flush' : 'debounce';
-    await this.push('journey.beat', `beat-${dateKey}-${last.kind}-${last.at}`, text, trigger);
-
-    /* 旅行节点反哺 life 五维（不扣钱，请客模式同样生效）。 */
-    const tier = plan.lodging?.tier ?? 'budget';
-    if (last.kind === 'breakfast') {
-      this.queueLifeEffect('旅途早饭', { vitalsDelta: { food: 22 } });
-    } else if (last.kind === 'lunch' || last.kind === 'dinner') {
-      const richMeal = tier === 'luxury' || this.purseRich();
-      this.queueLifeEffect('旅途正餐', {
-        vitalsDelta: { food: richMeal ? 36 : 30 },
-        ...(richMeal ? { moodlet: { text: '在当地吃了顿顺口的好饭', kind: 'good', hours: 3 } } : {}),
-      });
-    } else if (last.kind === 'activity') {
-      this.queueLifeEffect('逛景点', {
-        vitalsDelta: { fun: 14, ...(this.st.mate ? { social: 16 } : {}) },
-      });
-    } else if (last.kind === 'hotel') {
-      const hotelBonus = tier === 'luxury'
-        ? { clean: 24, energy: 8 }
-        : tier === 'view'
-          ? { clean: 20, energy: 5 }
-          : tier === 'comfort'
-            ? { clean: 16, energy: 3 }
-            : { clean: 12 };
-      this.queueLifeEffect('回酒店洗漱休息', { vitalsDelta: hotelBonus });
-    }
+    const usesDeferred = Boolean(
+      this.host && typeof this.host.pushDeferred === 'function' && this.host.pushDeferred.length > 0,
+    );
+    const senderKey = `beat-${dateKey}-${last.kind}-${last.at}`;
+    if (usesDeferred) this.pendingBeats.set(senderKey, key);
+    const clearPending = () => {
+      if (this.pendingBeats.get(senderKey) === key) this.pendingBeats.delete(senderKey);
+    };
+    const actSpot = last.kind === 'activity' ? (last.spot ?? spotFromBeat(last.what)) : '';
+    const actHour = Math.round(localNow * 60) / 60;
+    const offerTail = last.kind === 'activity' && typeof this.autoPhotoOfferLine === 'function'
+      ? this.autoPhotoOfferLine(city, actHour, dateKey, actSpot, plan.weather, false, '')
+      : '';
+    await this.push('journey.beat', senderKey, text + offerTail, trigger, undefined, {
+      tags: ['snapshot'],
+      deferredRender: () => {
+        if (this.st.lastBeatKey !== key || this.st.phase !== 'staying' || !this.plan) {
+          clearPending();
+          return null;
+        }
+        const liveCity = cityById(this.st.hereId ?? '');
+        if (!liveCity || liveCity.id !== city.id) {
+          clearPending();
+          return null;
+        }
+        const liveRest = this.st.rest;
+        const isResting = liveRest && liveRest.dateKey === dateKey;
+        const liveBeat = this.plan.beats.find((b) => b.kind === last.kind && b.at === last.at)
+          ?? (last.kind === 'hotel' ? this.plan.beats.find((b) => b.kind === 'hotel') : undefined);
+        if (!liveBeat || (isResting && liveBeat.kind === 'activity' && liveBeat.at >= liveRest.from)) {
+          clearPending();
+          return null;
+        }
+        const baseText = beatText(liveCity, this.plan, liveBeat.kind, liveBeat.at, liveBeat.what, liveBeat.pilgrim) + skippedNote;
+        if (liveBeat.kind !== 'activity' || typeof this.autoPhotoOfferLine !== 'function') return baseText;
+        const liveSpot = liveBeat.spot ?? spotFromBeat(liveBeat.what);
+        const liveMoment = localMoment(this.worldNow(), liveCity.tz);
+        const liveOffer = this.autoPhotoOfferLine(
+          liveCity,
+          Math.round(liveMoment.decimal * 60) / 60,
+          liveMoment.dateKey,
+          liveSpot,
+          this.plan.weather,
+          false,
+          '',
+        );
+        return baseText + liveOffer;
+      },
+    });
 
     // 拍一张：只在「出去逛」这个节点，一天一次。**不 await** ——
     // 生图要十几秒，等它会把这个巡检卡住，后面该推的节点全被推迟。
     if (last.kind === 'activity') {
-      void this.maybePhoto(
-        city, Math.round(localNow), dateKey,
-        // 地名优先取 beat 上带着的；老状态里没有这个字段时再退回从文字里反解。
-        last.spot ?? spotFromBeat(last.what),
-        plan.weather,
-      );
+      const spotArg = last.spot ?? spotFromBeat(last.what);
+      const hrArg = Math.round(localNow * 60) / 60;
+      if (typeof this.triggerAutoPhoto === 'function') {
+        this.triggerAutoPhoto(city, hrArg, dateKey, spotArg, plan.weather);
+      } else {
+        void this.maybePhoto(city, hrArg, dateKey, spotArg, plan.weather);
+      }
     }
   },
 
@@ -863,12 +1251,134 @@ export const planMethods: Record<string, any> = {
   },
 
 
+  /**
+   * 尝试通过「鱼鱼出行」房车租赁文件桥完成报价 + 下单。
+   * - `rvRentalSource === 'builtin'` 或未检测到在线心跳时零延迟返回 `fallback`；
+   * - 无驾照 / 预算不足返回 `denied`；
+   * - 超时或不可用返回 `fallback` 并记录清晰日志，由调用方安全回退内置租车。
+   */
+  async tryRentRvExternal(params: {
+    pickupCity: City;
+    returnCity: City;
+    days: number;
+    worldNow: Date;
+    note: string;
+  }): Promise<
+    | { outcome: 'booked'; data: RvBookData }
+    | { outcome: 'denied'; code: 'NO_LICENSE' | 'BUDGET_TOO_LOW'; message: string }
+    | { outcome: 'fallback'; reason: string }
+  > {
+    if (this.cfg.rvRentalSource === 'builtin') {
+      return { outcome: 'fallback', reason: 'builtin-configured' };
+    }
+    if (!this.effectiveHasLicense()) {
+      return { outcome: 'denied', code: 'NO_LICENSE', message: '还没有驾照，不能租房车。' };
+    }
+    const days = Math.min(7, Math.max(1, Math.round(params.days)));
+    const pickupAt = params.worldNow.toISOString();
+    const returnAt = new Date(params.worldNow.getTime() + days * 86_400_000).toISOString();
+    const left = this.purseLeft();
+    const budget = left === null ? 0 : Math.max(0, Math.round(left));
+    const timing = this.rvTimingOpts();
+
+    const quoteRes = await requestRvQuote(this.opts.dataDir, {
+      cityId: params.pickupCity.id,
+      cityName: params.pickupCity.name,
+      returnCityId: params.returnCity.id,
+      returnCityName: params.returnCity.name,
+      pickupAt,
+      returnAt,
+      days,
+      licenseOk: true,
+      budget,
+      note: params.note,
+    }, timing);
+
+    if (!quoteRes.ok) {
+      if (!quoteRes.fallback && (quoteRes.code === 'NO_LICENSE' || quoteRes.code === 'BUDGET_TOO_LOW')) {
+        return { outcome: 'denied', code: quoteRes.code, message: quoteRes.message };
+      }
+      if (quoteRes.timedOut) {
+        this.log?.warn('鱼鱼出行房车租赁超时，已回退到环游世界内置租车');
+      } else if (quoteRes.code !== 'UNAVAILABLE') {
+        this.log?.info(`鱼鱼出行房车报价不可用（${quoteRes.code}：${quoteRes.message}），已回退到环游世界内置租车`);
+      }
+      return { outcome: 'fallback', reason: quoteRes.code };
+    }
+
+    if (left !== null && left < quoteRes.data.total) {
+      return {
+        outcome: 'denied',
+        code: 'BUDGET_TOO_LOW',
+        message: `鱼鱼出行房车租金 ${quoteRes.data.total} 块（一天 ${quoteRes.data.dailyRate}），她手上只剩 ${Math.max(0, Math.round(left))} 块，租不起。`,
+      };
+    }
+
+    const bookRes = await requestRvBook(this.opts.dataDir, {
+      quoteId: quoteRes.data.quoteId,
+      cityId: params.pickupCity.id,
+      cityName: params.pickupCity.name,
+      returnCityId: params.returnCity.id,
+      returnCityName: params.returnCity.name,
+      pickupAt,
+      returnAt,
+      days,
+      licenseOk: true,
+      budget,
+      note: params.note,
+    }, timing);
+
+    if (!bookRes.ok) {
+      if (!bookRes.fallback && (bookRes.code === 'NO_LICENSE' || bookRes.code === 'BUDGET_TOO_LOW')) {
+        return { outcome: 'denied', code: bookRes.code, message: bookRes.message };
+      }
+      if (bookRes.timedOut) {
+        this.log?.warn('鱼鱼出行房车租赁超时，已回退到环游世界内置租车');
+      } else {
+        this.log?.info(`鱼鱼出行房车下单不可用（${bookRes.code}：${bookRes.message}），已回退到环游世界内置租车`);
+      }
+      return { outcome: 'fallback', reason: bookRes.code };
+    }
+
+    return { outcome: 'booked', data: bookRes.data };
+  },
+
+
+  /** 若当前持有鱼鱼出行租来的房车，在清车前通知对方归还（不阻塞本地清车）。 */
+  async returnRvIfExternal(returnCity: City | null, worldNow: Date, note: string): Promise<boolean> {
+    const car = this.st.car;
+    if (!car || car.rentalSource !== 'fish-ride' || !car.rentalId) return false;
+    const pickupCity = this.cityOrNull(car.pickupCityId ?? '') ?? returnCity ?? this.resolveHome().city;
+    const retCity = returnCity ?? pickupCity;
+    const res = await requestRvReturn(this.opts.dataDir, {
+      rentalId: car.rentalId,
+      cityId: pickupCity.id,
+      cityName: pickupCity.name,
+      returnCityId: retCity.id,
+      returnCityName: retCity.name,
+      returnedAt: worldNow.toISOString(),
+      note,
+    }, this.rvTimingOpts());
+    if (!res.ok) {
+      this.log?.info(`鱼鱼出行房车还车回执未确认（${res.code}：${res.message}），已本地清理车辆状态。`);
+      return false;
+    }
+    return true;
+  },
+
+
   async rentCar(
     days: number,
     ev?: boolean,
     /** 车的档。不传按 `comfort` —— 就是原来那个 200/天的价。 */
     tier?: CarTier,
   ): Promise<{ text: string; isError?: boolean }> {
+    if (!this.effectiveHasLicense()) {
+      const why = this.hasLifeInstalled()
+        ? '她在「模拟鱼生」里还没考下驾照，租不了车 —— 先去把驾照考出来再开。'
+        : '她还没驾照，租不了车 —— 坐公交或者在设置里把「她有驾照」打开。';
+      return { text: why, isError: true };
+    }
     if (this.st.phase === 'traveling') {
       return { text: '她在路上，租不了车 —— 到了地方再说，那时候才叫「当地」。', isError: true };
     }
@@ -889,12 +1399,62 @@ export const planMethods: Record<string, any> = {
       ? 3
       : Math.min(7, Math.max(1, Math.round(Number(days))));
     /* 没填或不认识的档按 comfort（原来的默认价），不因为一个坏参数就给她降级或涨价。 */
-    const t: CarTier = tier === 'economy' || tier === 'luxury' ? tier : 'comfort';
+    const t: CarTier = tier === 'economy' || tier === 'luxury' || tier === 'camper' ? tier : 'comfort';
     const spec = CAR_TIERS[t];
+    /* 不指定就按车行的库存掷（四成电车），和城际自驾那条用同一个比例。 */
+    const fuel: 'oil' | 'ev' = ev === undefined ? (Math.random() < 0.4 ? 'ev' : 'oil') : ev ? 'ev' : 'oil';
+
+    // 房车档优先走鱼鱼出行文件桥：成交后由鱼鱼出行单源记账，环游世界跳过内置 addSpent。
+    if (t === 'camper') {
+      const rv = await this.tryRentRvExternal({
+        pickupCity: here,
+        returnCity: here,
+        days: n,
+        worldNow: this.worldNow(),
+        note: `${here.name}当地取车，${n} 天后同城归还`,
+      });
+      if (rv.outcome === 'denied') {
+        return { text: rv.message, isError: true };
+      }
+      if (rv.outcome === 'booked') {
+        const d = rv.data;
+        this.st = {
+          ...this.st,
+          car: {
+            fuel,
+            days: d.days,
+            km: 0,
+            tier: 'camper',
+            camper: true,
+            rentalId: d.rentalId,
+            rentalSource: 'fish-ride',
+            ...(d.plate ? { plate: d.plate } : {}),
+            dailyRate: d.dailyRate,
+            rentalTotal: d.total,
+            pickupCityId: here.id,
+            returnCityId: here.id,
+          },
+        };
+        this.persist();
+
+        const plateText = d.plate ? `（车牌 ${d.plate}）` : '';
+        await this.push(
+          'journey.car',
+          `car-rent-${this.st.hereId}-${this.worldNow().getTime().toString(36)}`,
+          `在${here.name}通过鱼鱼出行租了辆房车${plateText}，${d.days} 天，租金 ${d.total} 块（一天 ${d.dailyRate}，由鱼鱼出行统一记账）。`
+          + '明天起城里开车去景点，晚上也能驻营地过夜。',
+          'flush',
+        );
+        return {
+          text: `租好了：在${here.name}通过鱼鱼出行租到一辆房车${plateText}，${d.days} 天，租金 ${d.total} 块（一天 ${d.dailyRate}，由鱼鱼出行单源入账，不重复扣费）。`
+            + `车的感觉：${spec.feel}。`
+            + '今天剩下的安排不动，**明天起**城里开车，到期自动还车。',
+        };
+      }
+    }
+
     const fee = spec.price * n;
-    const left = this.cfg.moneyEnabled && this.cfg.budget > 0
-      ? this.cfg.budget - (this.st.spent - this.st.earned)
-      : null;
+    const left = this.purseLeft();
     if (left !== null && left < fee) {
       return {
         text: `租金 ${fee} 块（${spec.name}一天 ${spec.price}），她手上只剩 ${Math.max(0, Math.round(left))} 块，`
@@ -903,10 +1463,17 @@ export const planMethods: Record<string, any> = {
       };
     }
 
-    /* 不指定就按车行的库存掷（四成电车），和城际自驾那条用同一个比例。 */
-    const fuel: 'oil' | 'ev' = ev === undefined ? (Math.random() < 0.4 ? 'ev' : 'oil') : ev ? 'ev' : 'oil';
     if (this.cfg.moneyEnabled) this.addSpent(fee);
-    this.st = { ...this.st, car: { fuel, days: n, km: 0, tier: t } };
+    this.st = {
+      ...this.st,
+      car: {
+        fuel,
+        days: n,
+        km: 0,
+        tier: t,
+        ...(t === 'camper' ? { camper: true, rentalSource: 'builtin' as const } : {}),
+      },
+    };
     /*
      * **不动 `this.plan`。**
      *
@@ -988,12 +1555,33 @@ export const planMethods: Record<string, any> = {
      */
     const facts = factsFor(here.id).filter((f) => f.name !== cur.name);
     const pois = base.name ? null : (facts.length ? facts : await this.hotels.hotels(here).catch(() => null));
-    const next = withHotel(base, pois, Math.random, here.priceIdx);
+    const abroad = here.country !== 'CN';
+    let next = withHotel(base, pois, Math.random, here.priceIdx, abroad);
+
+    const left = this.cfg.moneyEnabled ? this.purseLeft() : null;
+    if (w !== 'cheaper' && left !== null && next.price - cur.price > left) {
+      const affordableBase = pickAffordableNicerLodging(cur, Math.random, here.priceIdx, Math.max(0, left), abroad, terrainOf(here));
+      let fallbackNext = affordableBase ? withHotel(affordableBase, pois, Math.random, here.priceIdx, abroad) : null;
+      if (fallbackNext && fallbackNext.price > cur.price && fallbackNext.price - cur.price <= left) {
+        next = fallbackNext;
+      } else if (next.price > cur.price) {
+        return {
+          text: `换到更好的房型要补差价 ${next.price - cur.price} 块，你手头现在只有 ${left} 块不够，今晚先住 ${lodgingLabel(cur)}（${cur.price} 块）。`,
+        };
+      }
+    }
 
     const diff = next.price - cur.price;
-    if (this.cfg.moneyEnabled && diff > 0) this.addSpent(diff);
+    const dateKey = this.plan.dateKey;
+    if (this.cfg.moneyEnabled && diff > 0) {
+      const spendId = this.addSpent(diff, `换酒店差价（${lodgingLabel(next)}）`, { dateKey });
+      if (spendId) this.st = { ...this.st, lastLodgingSpend: { id: spendId, dateKey } };
+    }
     if (this.cfg.moneyEnabled && diff < 0) {
-      this.st = { ...this.st, spent: Math.max(0, this.st.spent + diff) };
+      const last = this.st.lastLodgingSpend;
+      const ref = last?.dateKey === dateKey ? last.id : undefined;
+      this.st = { ...this.st, spent: Math.max(0, this.st.spent + diff), lastLodgingSpend: null };
+      if (this.cfg.payFromLife) this.refundLifeSpend(-diff, `换酒店退差价（${lodgingLabel(next)}）`, { dateKey, ref });
     }
 
     /*
@@ -1131,7 +1719,16 @@ export const planMethods: Record<string, any> = {
     if (!mine.length) return plan;
     const beats: DayPlan['beats'][number][] = plan.beats.map((b) => {
       const act = mine.find((x) => x.at === b.at && (x.kind ?? 'activity') === b.kind);
-      if (act) return { ...b, what: act.what, spot: act.spot };
+      if (act) {
+        if (b.kind === 'commute') {
+          const ride = mine.find(
+            (x) => x.fromSpot && x.at >= b.at && act.what.includes(x.fromSpot),
+          );
+          const nextWhat = ride?.fromSpot ? act.what.replace(ride.fromSpot, ride.spot) : act.what;
+          return { ...b, what: nextWhat, ...(typeof act.spot === 'string' ? { spot: act.spot } : {}) };
+        }
+        return { ...b, what: act.what, spot: act.spot };
+      }
       const ride = mine.find(
         (x) => x.fromSpot && b.kind === 'commute' && b.at <= x.at && b.what.includes(x.fromSpot),
       );
@@ -1154,7 +1751,7 @@ export const planMethods: Record<string, any> = {
     for (const x of mine) {
       if (x.kind !== 'beat') continue;
       if (beats.some((b) => b.at === x.at && b.kind === 'beat')) continue;
-      beats.push({ at: x.at, kind: 'beat', what: x.what });
+      beats.push({ at: x.at, kind: 'beat', what: x.what, ...(x.spot ? { spot: x.spot } : {}) });
     }
     beats.sort((a, b) => a.at - b.at);
     return { ...plan, beats };
@@ -1201,7 +1798,8 @@ export const planMethods: Record<string, any> = {
      * 而用户此刻正在问「去酒吧喝一杯」，等不到那时候。
      * 补完写回 `plan` 与 state，下一次就不用再查。
      */
-    const heal = this.healLodgingFacts(this.plan.lodging, here.id);
+    const isCamperLodging = this.plan.lodging.kind === '房车营地露营过夜';
+    const heal = isCamperLodging ? { healed: false, lod: this.plan.lodging } : this.healLodgingFacts(this.plan.lodging, here.id);
     if (heal.healed) {
       this.plan = { ...this.plan, lodging: heal.lod };
       if (this.st.lodging) {
@@ -1233,12 +1831,12 @@ export const planMethods: Record<string, any> = {
      */
     const month = Number(localMoment(this.worldNow(), here.tz).dateKey.slice(5, 7));
     const nightLine = playLine(here.id) || (nightIn(here, month) ?? '');
-    const opts = hotelNightOptions(lod.tier, lod.amen, lod.around, nightLine);
+    const opts = hotelNightOptions(lod.tier, lod.amen, lod.around, nightLine, lod.kind, here);
     const want = whatRaw.trim();
     const hit = opts.find((o) => o.what === want) ?? opts.find((o) => o.label.includes(want));
     if (!hit) {
       const list = opts.map((o) => (o.price > 0 ? `${o.label}（${o.price} 块）` : o.label)).join('、');
-      const where = lod.name ? `${lod.name}没这个` : '这儿没这个';
+      const where = lod.name ? `${lod.name}没这个` : (isCamperLodging ? '房车营地没这个' : '这儿没这个');
       /*
        * 这里是整个功能的**边界**：查过没有就是没有。
        * 编一个「在泳池里游了二十分钟」，用户上携程一看没泳池 —— 第三次返工。
@@ -1254,27 +1852,19 @@ export const planMethods: Record<string, any> = {
     }
 
     if (hit.price > 0) {
-      const left = this.cfg.budget - (this.st.spent - this.st.earned);
-      if (this.cfg.moneyEnabled && this.cfg.budget > 0 && left < hit.price) {
+      const left = this.purseLeft();
+      if (left !== null && left < hit.price) {
         return { text: `${hit.label}要 ${hit.price} 块，手头不够（还剩 ${Math.max(0, Math.round(left))} 块）。换一个不要钱的。`, isError: true };
       }
       this.addSpent(hit.price);
     }
     this.pushBeat(Math.min(now + 0.1, 23), hit.text);
-    if (hit.what === 'pool') {
-      this.queueLifeEffect('酒店泳池游泳', { vitalsDelta: { clean: 25, fun: 15 }, fitnessDelta: 1.5 });
-    } else if (hit.what === 'onsen' || hit.what === 'spa') {
-      this.queueLifeEffect(`酒店${hit.label}`, {
-        vitalsDelta: { clean: 30, energy: 15, fun: 12 },
-        moodlet: { text: `在酒店做完${hit.label}，浑身都松快了`, kind: 'good', hours: 4 },
-      });
-    } else if (hit.what === 'bath') {
-      this.queueLifeEffect('酒店泡澡', { vitalsDelta: { clean: 20 } });
-    } else if (hit.what === 'gym') {
-      this.queueLifeEffect('酒店健身房', { vitalsDelta: { fun: 10, energy: -8, clean: -8 }, fitnessDelta: 2 });
-    } else {
-      this.queueLifeEffect(`酒店夜间：${hit.label}`, { vitalsDelta: { fun: 12 } });
-    }
+    const eff = hotelNightLifeEffect(hit.what, hit.label, lod.tier);
+    this.queueLifeEffect(eff.note, {
+      vitalsDelta: eff.vitalsDelta,
+      ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
+      ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
+    });
     this.persist();
     return { text: hit.text + (hit.price > 0 ? `（花了 ${hit.price} 块）` : '') };
   },
@@ -1310,7 +1900,7 @@ export const planMethods: Record<string, any> = {
       return { text: `这会儿已经不在${spot}了（当地 ${fmtHour(now)}）。要坐哪儿的车，得说明是在哪个景点。`, isError: true };
     }
 
-    const opts = spotRideOptions(spot);
+    const opts = spotRideOptions(spot, { city: here, wet: Boolean(this.plan.weather?.wet) });
     const want = howRaw.trim();
     const hit = opts.find((o) => o.how === want) ?? opts.find((o) => o.label.includes(want));
     if (!hit) {
@@ -1319,14 +1909,30 @@ export const planMethods: Record<string, any> = {
     }
 
     if (hit.price > 0) {
-      const left = this.cfg.budget - (this.st.spent - this.st.earned);
-      if (this.cfg.moneyEnabled && this.cfg.budget > 0 && left < hit.price) {
+      const left = this.purseLeft();
+      if (left !== null && left < hit.price) {
         return { text: `${hit.label}要 ${hit.price} 块，手头不够（还剩 ${Math.max(0, Math.round(left))} 块）。要不走上去。`, isError: true };
       }
       this.addSpent(hit.price);
     }
     const line = hit.text.includes('%s') ? hit.text.replace('%s', spot) : hit.text;
     this.pushBeat(Math.min(now + 0.15, 23.5), line);
+    if (hit.how === 'balloon') {
+      this.queueLifeEffect('景区高空热气球', {
+        vitalsDelta: { fun: 24, social: 8 },
+        moodlet: { text: '乘高空热气球俯瞰大地与云影，整个人都畅快了', kind: 'good', hours: 5 },
+      });
+    } else if (hit.how === 'cabrio-cableway') {
+      this.queueLifeEffect('敞篷双层缆车', {
+        vitalsDelta: { fun: 18 },
+        moodlet: { text: '站在敞篷双层缆车二层露天甲板看云海，山风透亮', kind: 'good', hours: 4 },
+      });
+    } else if (hit.how === 'mountain-train') {
+      this.queueLifeEffect('登山齿轨小火车', {
+        vitalsDelta: { fun: 16, energy: 4 },
+        moodlet: { text: '坐登山齿轨小火车慢慢穿过林海弯道，一路都很惬意', kind: 'good', hours: 4 },
+      });
+    }
     this.persist();
     return { text: line + (hit.price > 0 ? `（${hit.price} 块）` : '') };
   },
@@ -1473,6 +2079,12 @@ export const planMethods: Record<string, any> = {
      */
     const pickable = plan.beats.filter((b) => b.kind !== 'commute');
 
+    if (/^(?:通勤|路上|交通|出行)$/.test(raw.trim())) {
+      const comm = plan.beats.filter((b) => b.kind === 'commute' && b.at > nowDecimal);
+      if (!comm.length) return { error: `今天之后没有待修改的出行/通勤格了（当地 ${slotClock(nowDecimal)}）。` };
+      return { beat: comm[0]! };
+    }
+
     const kind = parseSlotKind(raw);
     if (kind) {
       const cand = plan.beats.filter((b) => b.kind === kind);
@@ -1506,25 +2118,18 @@ export const planMethods: Record<string, any> = {
       .filter((b) => b.at > nowDecimal && Math.abs(b.at - at) <= SLOT_NEAR_HOURS)
       .sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0];
     if (nearestAny?.kind === 'commute') {
-      /*
-       * 三种情形要分开说，一句话糊过去必错一边：
-       *
-       * ① 这一刻**只有**通勤格 → 用户真指到了路上，给 `journey_spot_ride`；
-       * ② 这一刻还撞着别的格（「走着去」和活动同点）→ **两个都报**，
-       *    换地方是 `journey_plan_change`、换走法是 `journey_spot_ride`；
-       * ③ 别的格比他更近 → 那才是他要改的，交给下面正常挑。
-       */
       const d = Math.abs(nearestAny.at - at);
       const others = plan.beats.filter(
         (b) => b !== nearestAny && Math.abs(b.at - at) <= Math.max(d, 0.02),
       );
-      const here = `${slotClock(nearestAny.at)} 那一格是「${slotBrief(nearestAny.what)}」—— 路上的事，不在这儿改。`;
-      if (!others.length) {
-        return { error: `${here}换走法用 journey_spot_ride；换了目的地，这一格会自己跟着变。` };
+      const hasRideSemantic = /(?:坐|搭|包车|打车|打的|出租|开车|自驾|骑|步行|走路|走着|地铁|公交|轮渡|渡轮|船|电瓶车|接驳|专车|商务车|网约车|私家车|汽车)/.test(what);
+      if (others.length === 0 || hasRideSemantic) {
+        return d > 0.02 ? { beat: nearestAny, approximate: { asked: at, at: nearestAny.at } } : { beat: nearestAny };
       }
+      const here = `${slotClock(nearestAny.at)} 那一格是「${slotBrief(nearestAny.what)}」—— 路上的事，不在这儿改。`;
       return {
         error: `${here}这一刻还有「${slotBrief(others[0]!.what)}」—— `
-          + '换地方用 journey_plan_change，换走法用 journey_spot_ride，别用这个改。',
+          + '换地方用 journey_plan_change，换走法用 journey_spot_ride，要改这段出发交通方式请写明坐什么车/怎么去。',
       };
     }
 
@@ -1617,7 +2222,7 @@ export const planMethods: Record<string, any> = {
    *
    * `night`（城里夜里那处）不拦：它没有对应的工具和候选表，拦了就是死路。
    */
-  setSlot(timeRaw: string, whatRaw: string): { text: string; isError?: boolean } {
+  setSlot(timeRaw: string, whatRaw: string, spotRaw = ''): { text: string; isError?: boolean } {
     if (this.st.phase !== 'staying') {
       return { text: '她这会儿不在城里待着 —— 改作息只在停留时有用。', isError: true };
     }
@@ -1627,6 +2232,12 @@ export const planMethods: Record<string, any> = {
 
     const what = whatRaw.trim().slice(0, 60);
     if (!what) return { text: '要改成什么？说清楚再动。', isError: true };
+    const rawSpot = spotRaw.trim().slice(0, 40);
+    const matchedSpot = rawSpot ? (matchSpot(here.slots, rawSpot) ?? '') : '';
+    const spotOverride = matchedSpot;
+    const spotFallbackNote = rawSpot && !matchedSpot
+      ? `（${here.name}的景点清单里没有「${rawSpot}」，已按城里某处记，不挂为固定景点；若要换正式景点请用 journey_plan_change。）`
+      : '';
 
     const moment = localMoment(this.worldNow(), here.tz);
     const found = this.findSlotBeat(timeRaw, moment.decimal, what);
@@ -1648,7 +2259,7 @@ export const planMethods: Record<string, any> = {
         cityId: here.id,
         at,
         what,
-        spot: '',
+        spot: spotOverride,
         kind: 'beat',
       };
       this.st = {
@@ -1668,7 +2279,7 @@ export const planMethods: Record<string, any> = {
         .map((b) => `${slotClock(b.at)} ${slotBrief(b.what)}`)
         .join('、');
       return {
-        text: `${slotClock(at)} 这一格今天原来空着，记上了：「${what}」。\n`
+        text: `${slotClock(at)} 这一格今天原来空着，记上了：「${what}」。${spotFallbackNote}\n`
           + `今天剩下的：${left || '（没了）'}`,
       };
     }
@@ -1701,11 +2312,9 @@ export const planMethods: Record<string, any> = {
     }
 
     /*
-     * 非景点的格子没有地名。
-     *
-     * 原样保留（`beat.spot ?? ''`）—— 上面已经把活动格挡掉了，走到这里的都不带地名。
+     * 景点格上面已拦截；只有显式传入且通过 matchSpot 校验的本城真景点名才允许落为固定 spot。
      */
-    const spot = beat.spot ?? '';
+    const spot = spotOverride || (rawSpot ? '' : (beat.spot ?? ''));
 
     const patch: PlanPatch = {
       dateKey: this.plan.dateKey,
@@ -1767,6 +2376,7 @@ export const planMethods: Record<string, any> = {
         return `（内容里写的是 ${slotClock(t)}，格子在 ${slotClock(beat.at)} —— 两处会一起显示，`
           + '看着像两件事。要么把钟点从内容里去掉，要么改的就是另一个格。）';
       })(),
+      spotFallbackNote,
     ].filter(Boolean).join('');
 
     return {

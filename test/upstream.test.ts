@@ -67,7 +67,7 @@ test('上游工具清单：必需项与 1.x 新增项都还在', () => {
   ]) {
     assert.ok(names.has(added), `1.x 工具 ${added} 不见了`);
   }
-  assert.equal(names.size, 25, `工具数 ${names.size} 与 1.12.18 的 25 个不符；核对 describe.json 与 capabilities()`);
+  assert.equal(names.size, 34, '上游工具声明含默认不注册的 11 个提示词管理工具');
 });
 
 test('上游面板清单：契约要的 now/album 在，1.x 新增的 mates/settings 也在', () => {

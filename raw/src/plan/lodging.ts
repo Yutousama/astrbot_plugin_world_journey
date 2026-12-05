@@ -80,55 +80,25 @@ export interface Lodging {
  * 那几家，普通门店够不着。
  */
 const BUDGET: readonly PoolItem[] = [
-  { kind: '快捷连锁', price: 260, feel: '干净、标准、窗外是对面楼的墙；洗澡水大，隔音一般。' },
-  { kind: '老式招待所', price: 160, feel: '木头门、走廊尽头的公用开水房，服务员是本地口音；床硬，但安静。' },
-  { kind: '家庭旅店', price: 195, feel: '老板一家住在一楼，会问你明天去哪；房间小，有个能晾衣服的窗台。' },
-  { kind: '县城宾馆', price: 185, feel: '大堂很大、电梯很旧，早餐是稀饭咸菜和煮鸡蛋。' },
+  { kind: '快捷连锁', price: 200, feel: '干净、标准、窗外是对面楼的墙；洗澡水大，隔音一般。' },
+  { kind: '老式招待所', price: 125, feel: '木头门、走廊尽头的公用开水房，服务员是本地口音；床硬，但安静。' },
+  { kind: '家庭旅店', price: 155, feel: '老板一家住在一楼，会问你明天去哪；房间小，有个能晾衣服的窗台。' },
+  { kind: '县城宾馆', price: 145, feel: '大堂很大、电梯很旧，早餐是稀饭咸菜和煮鸡蛋。' },
 ];
 
 const VIEW: readonly PoolItem[] = [
-  { kind: '山景房', price: 600, feel: '窗一推开就是山，早上有雾从谷里升上来；房价里有一半是那扇窗。' },
-  { kind: '海景房', price: 1200, feel: '阳台正对海，夜里能一直听见浪；早上太阳从水面出来。' },
-  { kind: '老城民宿', price: 520, feel: '院里有棵老树，房间是木结构，晚上能听见隔壁的脚步。' },
-  { kind: '湖景客栈', price: 620, feel: '窗下就是水，早上有人划船过去；老板娘会煮一壶本地茶。' },
-  { kind: '改造的老宅', price: 750, feel: '老砖墙留着，里面全换了；灯光暖，人一进去就不想出门。' },
+  { kind: '山景房', price: 450, feel: '窗一推开就是山，早上有雾从谷里升上来；房价里有一半是那扇窗。' },
+  { kind: '海景房', price: 880, feel: '阳台正对海，夜里能一直听见浪；早上太阳从水面出来。' },
+  { kind: '老城民宿', price: 390, feel: '院里有棵老树，房间是木结构，晚上能听见隔壁的脚步。' },
+  { kind: '湖景客栈', price: 465, feel: '窗下就是水，早上有人划船过去；老板娘会煮一壶本地茶。' },
+  { kind: '改造的老宅', price: 560, feel: '老砖墙留着，里面全换了；灯光暖，人一进去就不想出门。' },
 ];
 
-/*
- * 高档。
- *
- * 价格按 2026-11-06 查的实价：高档品牌（万豪/希尔顿/洲际）一线 850–1500、
- * 二三线 550–1000；奢华（丽思/四季/安缦）1800–4000。这里取中间值，
- * 再乘城市价格指数 —— 所以县城不会出现「两千八一晚」。
- *
- * ## 2026-11-08 重定：价格下调 + 加权重（真实报价校准）
- *
- * 实采（TourMind，入住 11-17 一晚）对了一遍，两个问题：
- *
- * | 城市 | 原来的中位 | 实采五星中位 |
- * |---|---|---|
- * | 北京（×2.0） | 2360 | 1606 |
- * | 上海（×2.1） | 2480 | 1620 |
- * | 三亚（×2.2） | 2600 | 630 |
- *
- * **一是绝对价高了四五成**：真实五星在二线 550–800、一线 1500–2000，
- * 而原来池子的中位是「行政套房」的价（2200），不是「五星标准间」的价。
- *
- * **二是分布错了**：四项等概率，意味着她住高档的四次里有三次是
- * 高层城景/套房/温泉 —— 而现实中绝大多数人住的就是标准间。
- * 加了 `weight` 之后，标准间占一半，套房和温泉各占八分之一。
- *
- * 这个错误不容易在代码上看见：`pick` 均匀取一项是「实现正确」的，
- * 错的是**数据假设**（假设四类住处的出现频率相同）。
- *
- * 不写具体品牌名：写了「万豪」，而那个县城根本没有万豪，就是编。
- * 品牌留给高德查到的真名（`name` 字段），查不到时只说类别。
- */
 const LUXURY: readonly PoolItem[] = [
-  { kind: '五星级酒店', price: 780, weight: 4, feel: '大堂挑高，行李有人接；房间隔音好到听不见走廊，床垫陷下去半寸。' },
-  { kind: '高层城景房', price: 980, weight: 2, feel: '三十层往上，整座城摊在窗下；夜里关灯看灯，比白天好看。' },
-  { kind: '行政套房', price: 1800, weight: 1, feel: '里外两间，客厅有沙发和写字台；早餐在行政酒廊，人少、安静。' },
-  { kind: '温泉度假酒店', price: 1350, weight: 1, feel: '房间里带私汤，水一直放着；泡完直接裹着浴衣睡，不想到处走。' },
+  { kind: '五星级酒店', price: 600, weight: 4, feel: '大堂挑高，行李有人接；房间隔音好到听不见走廊，床垫陷下去半寸。' },
+  { kind: '高层城景房', price: 760, weight: 2, feel: '三十层往上，整座城摊在窗下；夜里关灯看灯，比白天好看。' },
+  { kind: '行政套房', price: 1350, weight: 1, feel: '里外两间，客厅有沙发和写字台；早餐在行政酒廊，人少、安静。' },
+  { kind: '温泉度假酒店', price: 1020, weight: 1, feel: '房间里带私汤，水一直放着；泡完直接裹着浴衣睡，不想到处走。' },
 ];
 
 const DINGY: readonly PoolItem[] = [
@@ -248,7 +218,7 @@ const poolsOf = (abroad: boolean, terrain?: Terrain) => {
  * 2.0 → 0.54、3.8 → 0.77、5.5 → 1.0、11.1 → 1.72（截到 1.6）。
  */
 export function abroadFactor(priceIdx: number): number {
-  return Math.max(0.32, Math.min(1.6, 0.28 + 0.13 * priceIdx));
+  return Math.max(0.24, Math.min(1.2, (0.28 + 0.13 * priceIdx) * 0.75));
 }
 
 /**
@@ -359,22 +329,70 @@ export function rollLodging(
      * 那才像过日子。但 18% 已经足够让「住得好」成为常态的一部分，用户不用再劝。
      */
     if (rich) {
-      // 宽裕：高档 18% / 景观 40% / 普通 41.5% / 小破店 0.5%
+      // 宽裕：高档 18% / 景观 25% / 普通 56.5% / 小破店 0.5%
       if (r < 0.180) return { tier: 'luxury', ...pick(P.luxury, rnd) };
-      if (r < 0.580) return { tier: 'view', ...pick(P.view, rnd) };
+      if (r < 0.430) return { tier: 'view', ...pick(P.view, rnd) };
       if (r < 0.995) return { tier: 'budget', ...pick(P.budget, rnd) };
       return { tier: 'dingy', ...pick(P.dingy, rnd) };
     }
     /*
-     * 普通：**普通房仍然是六成**（原设计的比例不动），高档那 4% 从景观房里匀出来 ——
-     * 一个半年都在外面的人，多数日子住得普通，偶尔住一次好的，这才像真的。
+     * 普通：普通房七成、景观房下调至两成半，兼顾体验与开销。
      */
     if (r < 0.040) return { tier: 'luxury', ...pick(P.luxury, rnd) };
-    if (r < 0.640) return { tier: 'budget', ...pick(P.budget, rnd) };
+    if (r < 0.745) return { tier: 'budget', ...pick(P.budget, rnd) };
     if (r < 0.995) return { tier: 'view', ...pick(P.view, rnd) };
     return { tier: 'dingy', ...pick(P.dingy, rnd) };
   })();
   return { ...raw, price: withFloor(raw.tier, scaleNum(raw.price, scale)) };
+}
+
+/** 房车自驾到站后的「车住合一」营地露营过夜方案（仅收水电桩与泊位费，省去大额酒店房费）。 */
+export function camperLodging(
+  priceIdx = 1,
+  abroad = false,
+  terrain?: Terrain,
+): Lodging {
+  const scale = abroad ? abroadFactor(priceIdx) : priceIdx;
+  const price = abroad
+    ? Math.max(80, Math.min(260, scaleNum(180, scale)))
+    : Math.max(40, Math.min(160, scaleNum(80, scale)));
+  const feel = terrain?.sea
+    ? '把房车停在海边营地接上水电，拉起遮阳棚吹海风，夜里躺在星空卧铺听浪，省下一晚酒店钱。'
+    : terrain?.lake
+      ? '把房车驻在湖畔营地接好水电，傍晚推开门就是水光与微风，夜里睡车里卧铺，省去一晚房费。'
+      : terrain?.mountain
+        ? '把房车停进山脚营地接好水电，抬头能看见连片山影和夜空，车里卧铺暖和踏实，省去一晚房费。'
+        : '把房车停进郊外营地接好水电，拉起遮阳棚歇脚，夜里躺在车内卧铺看天窗星空，省去一晚酒店房费。';
+  return {
+    tier: 'view',
+    kind: '房车营地露营过夜',
+    price,
+    feel,
+    amen: ['camper'],
+  };
+}
+
+/**
+ * 这座城最便宜的一张床（只算价，不掷骰子）。
+ *
+ * ## 为什么要一个「不掷」的版本
+ *
+ * 用在「接一趟约之前先算整趟撑不撑得住」（2026-11-21，Mr.Q：「钱不够最好让她不要接邀约」）。
+ * 那一步要的是**下界**：她到那座城至少要住得下去、吃得上一日三餐。
+ *
+ * 而 `rollLodging` 是随机的 —— 拿它算判据，同一个决定会时而成立时而不成立：
+ * 同一天、同样的钱，接不接得上一条邀约全看那颗骰子。那不像判断，像抽卡。
+ *
+ * 取 `budget` 与 `dingy` 两张池子里最低的那一档，套上和 `rollLodging`
+ * **同一套系数**（国内乘 `priceIdx`、国外乘 `abroadFactor`），
+ * 地板也一样走 `withFloor` —— 两处算价不能有第二套规则。
+ */
+export function cheapestBed(priceIdx: number, abroad = false, terrain?: Terrain): number {
+  const P = poolsOf(abroad, terrain);
+  const raw = Math.min(...[...P.budget, ...P.dingy].map((x) => x.price));
+  const scale = abroad ? abroadFactor(priceIdx) : priceIdx;
+  /* 走 `scaleNum`，不自己 `Math.round` —— 那一行会把价格取整到 10 的倍数，两处算价要同一个数。 */
+  return withFloor('dingy', Math.max(1, scaleNum(raw, scale)));
 }
 
 /**
@@ -513,12 +531,12 @@ export function rerollLodging(
      */
     const nicer = P.luxury.filter((x) => scaleNum(x.price, scale) > cur.price);
     if (nicer.length && (rich || cur.tier === 'view' || cur.tier === 'budget')) {
-      const raw = nicer[Math.floor(rnd() * nicer.length) % nicer.length]!;
+      const raw = pick(nicer, rnd);
       return { tier: 'luxury', ...raw, price: scaleNum(raw.price, scale) };
     }
     const view = P.view.filter((x) => scaleNum(x.price, scale) > cur.price);
     if (view.length) {
-      const raw = view[Math.floor(rnd() * view.length) % view.length]!;
+      const raw = pick(view, rnd);
       return { tier: 'view', ...raw, price: scaleNum(raw.price, scale) };
     }
     return sibling('view');
@@ -530,6 +548,33 @@ export function rerollLodging(
     if (next.kind !== cur.kind) return next;
   }
   return sibling(cur.tier === 'view' ? 'view' : 'budget');
+}
+
+/**
+ * 在预算上限（`cur.price + maxExtra`）内挑选更贵一档的候选房型（按权重抽取）。
+ */
+export function pickAffordableNicerLodging(
+  cur: Lodging,
+  rnd: () => number,
+  priceIdx: number,
+  maxExtra: number,
+  abroad = false,
+  terrain?: Terrain,
+): Lodging | null {
+  const P = poolsOf(abroad, terrain);
+  const scale = abroad ? abroadFactor(priceIdx) : priceIdx;
+  const canAfford = (raw: PoolItem) => {
+    const p = scaleNum(raw.price, scale);
+    return p > cur.price && p - cur.price <= maxExtra;
+  };
+  const candidates: (Lodging & { weight?: number })[] = [
+    ...P.view.filter(canAfford).map((raw) => ({ tier: 'view' as const, ...raw, price: scaleNum(raw.price, scale) })),
+    ...P.luxury.filter(canAfford).map((raw) => ({ tier: 'luxury' as const, ...raw, price: scaleNum(raw.price, scale) })),
+  ];
+  if (!candidates.length) return null;
+  const picked = pick(candidates, rnd);
+  const { weight: _w, ...lodging } = picked;
+  return lodging;
 }
 
 /*
@@ -807,8 +852,14 @@ export function withHotel(
     const median = mid(sameTier) ?? mid(costs(pois));
     if (!median || !(base.price > 0)) return Math.round(hotel.cost);
     const scaled = base.price * (hotel.cost / median);
-    /* 上下各夹一道：最贵不到这一档基准的 2.5 倍，最便宜不低于 0.5 倍 */
-    return Math.round(Math.min(Math.max(scaled, base.price * 0.5), base.price * 2.5));
+    /* 上下各夹一道：国内最贵不到这一档基准的 1.5 倍（国外维持 2.5 倍），最便宜不低于 0.5 倍；国内实价有兜底护栏防二次放大 */
+    const maxMult = abroad ? 2.5 : 1.5;
+    let capped = Math.min(Math.max(scaled, base.price * 0.5), base.price * maxMult);
+    if (!abroad && hotel.cost > 0) {
+      const realCeiling = Math.max(Math.round(hotel.cost * 2.2), Math.round(base.price));
+      capped = Math.min(capped, realCeiling);
+    }
+    return Math.round(capped);
   };
   if (semantic) {
     return {

@@ -50,6 +50,10 @@ export interface UiLeg {
   readonly mode: string;
   /** 车次/航班号连同席别，如「G2028 次，二等座，5 站台」。自驾是空串。 */
   readonly code: string;
+  readonly seatId?: string;
+  readonly seat?: string;
+  readonly seatMult?: number;
+  readonly fare?: number;
   readonly km: number;
   readonly hours: number;
   /** 0–100。 */
@@ -152,6 +156,8 @@ export interface UiSnapshot {
     readonly spent: number;
     readonly budget: number;
     readonly moneyOn: boolean;
+    readonly payFromLife?: boolean;
+    readonly hasLife?: boolean;
   };
   /** 出发地认不出来时的说明。 = 正常。 */
   readonly homeProblem: string | null;
@@ -159,6 +165,7 @@ export interface UiSnapshot {
     /** 有没有指到同步盘。true 时面板底部显示路径，让用户能确认设置生效。 */
     readonly shared: boolean;
     readonly dir: string; readonly days: number; readonly problem: string | null;
+    readonly enabled?: boolean;
   };
   /**
    * 正在打的短工。`null` = 没在打工。
@@ -196,10 +203,20 @@ export interface UiSnapshot {
     readonly online?: boolean;
     /** 同城、同时段还有几个人。0 = 没人（不是坏了）。 */
     readonly nearby: number;
+    /** 今天这座城一共来过多少只（不含自己）。 */
+    readonly here?: number;
     /** 同城有几个人在找伴走一段。 */
     readonly invites: number;
     /** 这个池子今天一共多少只（不分城市）。0 = 服务器没回这个字段（旧版）。 */
     readonly pool: number;
+    readonly urlIssue?: string;
+    readonly urlNote?: string;
+    /** 是否走 Hub v1 多城总服模式。 */
+    readonly hubMode?: boolean;
+    /** Hub 统一身份（脱敏展示）。 */
+    readonly hubPetId?: string;
+    /** Hub 身份认领或鉴权阻断说明（如 409 防裂号）。 */
+    readonly authError?: string;
     /** 她手上那份约定。`here` = 已经到那儿了。 */
     readonly pledge: {
       readonly withPet: string;
@@ -297,7 +314,17 @@ export interface UiSnapshot {
    * `leftMin + 已经过去的分钟` 反推，或者直接读 `arriveAt`。
    * 后端只搬事实：格式化（「还有 21 分钟」「21 min left」）是调用方的事。
    */
-  readonly onWay: { readonly what: string; readonly leftMin: number; readonly arriveAt: string } | null;
+  readonly onWay: {
+    readonly what: string;
+    readonly from: string;
+    readonly to: string;
+    readonly mode: string;
+    readonly departAt: string;
+    readonly arriveAt: string;
+    readonly totalMin: number;
+    readonly leftMin: number;
+    readonly progress: number;
+  } | null;
   /**
    * 这几天没有天气，是因为她的日期跑出了预报窗口。
    *

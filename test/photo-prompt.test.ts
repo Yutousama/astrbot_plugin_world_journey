@@ -42,7 +42,8 @@ test('场景描述带上画面风格、城市、景点、光线和天气', async
   assert.doesNotMatch(prompt, /明亮日光/);
   // 天气不再写成「天气小雨」那种标签，而是画得出来的事实。
   assert.match(prompt, /雨丝|湿得反光/);
-  assert.match(prompt, /潮，被子摸上去是凉的/);
+  // 2.15.8 只保留画面可见的气候线索，不再插入体感原文。
+  assert.doesNotMatch(prompt, /被子摸上去是凉的/);
 });
 
 test('在路上：过半才算到目的地那一带（上游 1.11 的判据）', async () => {

@@ -17,10 +17,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
 import { randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import type {
-  Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
+  Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp, EventTag,
 } from 'cortico/core/types.ts';
 import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
-import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
+import { cityByName, cityById, cityOfSpot, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
@@ -57,6 +57,7 @@ import {
   sendInvite, listInvites, myTakenInvites, acceptInvite, inviteLine,
   type MeetOptions,
 } from './meet.ts';
+import { normHubBaseUrl, onHubAuthFailure, type HubAuthFailureEvent, type HubAuthRecord } from './hub-client.ts';
 import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
@@ -67,6 +68,7 @@ import {
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
   type LiveRide, type RideNotice,
 } from './bridge.ts';
+import type { RvBridgeTimingOpts } from './rv-bridge.ts';
 import { DiaryStore, type DiaryEntry } from './diary.ts';
 import {
   TravelMemoryStore, metPet, setPetImpression, setTaste, tasteSummary, emptyTaste,
@@ -80,6 +82,16 @@ import {
 import { shootPhoto, photoPrompt, photoTitle, spotFromBeat, skyOf, nightNegative, shotIsNight, imagePixelSize, type SkyView, type PhotoSubject } from './photo.ts';
 import { shootComfy, parseSize } from './comfy.ts';
 import { resolveImageBackend, presetDefaults } from './image-backend.ts';
+import {
+  PROMPT_FIELDS,
+  PromptEditorStore,
+  createPromptEditorService,
+  createPromptEditorTools,
+  readPromptFieldsFromObject,
+  resolveImageBackendMeta,
+  type PromptEditorService,
+  type PromptFields,
+} from './prompt-editor.ts';
 import { cropBottom, WATERMARK_CROP_RATIO } from './png-crop.ts';
 import { PhotoBook, type PhotoRecord } from './photo-book.ts';
 import { PartyLog } from './party-log.ts';
@@ -91,6 +103,7 @@ import {
   PLEDGE_TRAVEL_WINDOW_MS, MEET_WAIT_WINDOW_MS, ASK_TTL_MS, ASK_COOLDOWN_MS,
   ENV_PROMPT_FILE, PKG_VERSION, TICK_MAX_MS, TICK_WORLD_BUDGET_MS, TICK_MIN_MS,
   HEARTBEAT_MS, SEEN_SAVE_MS, REPORT_RETRY_MS, STAY_DAYS_MIN, STAY_DAYS_MAX,
+  AWAY_CROSS_MIN_MS, MEET_RETRY_MAX, MEET_RETRY_GAP_MS,
   DECIDE_HOUR, STAY_ONE_MORE, GO_HOME_CHANCE, HOME_RADIUS_KM, NOW_TAIL,
   FARE_PER_KM, TRAIN_FAST, TRAIN_SLOW, MEALS_PER_DAY, TIGHT_THRESHOLD,
   PURSE_TIGHT, PURSE_LOW, PURSE_EMPTY, LOW_KM, WORK_DAYS, WORK_PAY_RATE,
@@ -105,7 +118,7 @@ import {
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
-  pilgrimNote, beatText,
+  pilgrimNote, beatText, lifeBusyUntilFromView,
 } from './helpers.ts';
 export * from './helpers.ts';
 
@@ -128,7 +141,11 @@ export interface JourneyWorldOptions {
    */
   keys?: KeyPorts;
   /** 把迁移结果写回配置（清掉已经搬进 .env 的那一份）。不传就只在内存里生效。 */
-  persist?: (patch: { amapKey?: string; imageKey?: string }) => void;
+  persist?: (patch: { amapKey?: string; imageKey?: string; payFromLife?: boolean }) => void;
+  /** 判断某配置键是否显式写在部署 config.json 中（用于区分用户显式修改与默认缺省）。 */
+  hasExplicitConfigKey?: (key: string) => boolean;
+  /** 房车租赁文件桥超时/轮询覆写。**只给测试用** —— 生产环境走默认 4s/7.5s+0.5s 真实时钟窗口。 */
+  rvBridgeTiming?: RvBridgeTimingOpts;
 }
 
 import { socialMethods } from './world-social.ts';
@@ -160,6 +177,8 @@ export class JourneyWorld implements World {
 
   /** 首页卡的读取缓存。`ride-live.json` 一秒内问几次都只读一次盘（面板轮询很密）。 */
   private liveCache: { at: number; value: LiveRide | null } = { at: 0, value: null };
+  /** 城镇出行倍率读取缓存（按 mtimeNs + size 失效，免去 fareOf 选城/选载具循环高频同步 readFile）。 */
+  private lifeFareMultCache: { mtimeNs: bigint; size: bigint; updMs: number; value: number } | null = null;
 
   private readonly store: StateStore;
 
@@ -215,8 +234,27 @@ export class JourneyWorld implements World {
 
   /** 连续上报失败次数。成功一次立刻归零。 */
   private reportFails = 0;
+  /**
+   * 最近一次上报失败的**具体原因**（2026-11-23）。
+   *
+   * 原来日志里只有一句「碰面服务器没回 200」，而这句话把「服务器回了 500」
+   * 和「请求根本没发出去」混成一件事 —— 前者去查对面，后者查本机。
+   * `reportPresence` 现在把原因带回来，存在这儿供那行 warn 用。
+   */
+  private reportWhy = '';
   /** 最近一次查碰面服务器是否连上：null = 未配或未查，true = 连上，false = 断连。 */
   public lastMeetOk: boolean | null = null;
+  public hubAuth: HubAuthRecord | null = null;
+  public hubAuthError = '';
+  public hubAuthErrorToken = '';
+  private unsubHubAuthFailure: (() => void) | null = null;
+  public hubAuthInFlight: { hubUrl: string; promise: Promise<HubAuthRecord | null> } | null = null;
+  public hubAuthFailedUrl = '';
+  public hubAuthRetryAfterMs = 0;
+  public hubAuthFailStep = 0;
+  public lastHubUrl: string | null = null;
+  public lastHubExtSyncAt = 0;
+  public lastHubExtKey = '';
 
   /** 失败后排的那一次重试。和心跳并存，谁先到谁报。 */
   private reportRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -240,6 +278,10 @@ export class JourneyWorld implements World {
    * 「今天还没拍」，就会同一张照片付两次钱。
    */
   private shooting = false;
+  /** 每次发起拍照或清空相册/状态时递增，阻止在途生图跨取消/清空写回。 */
+  private photoGeneration = 0;
+  /** senderKey → 尚未结算的 journey.beat 键；A/B 反序结算时只释放各自那一条。 */
+  private pendingBeats = new Map<string, string>();
 
   /** 「尺寸被抬到合规值」这类说明只说一遍。 */
   private imageSizeNoted = false;
@@ -264,6 +306,37 @@ export class JourneyWorld implements World {
 
   /** 出发地认不出来时那句话。启动时算一次，面板上显示出来。 */
   private homeProblem: string | null = null;
+
+  /**
+   * 状态读上来了没有。
+   *
+   * `resolveHome()` 在 `start()` 里**先于** `store.load()` 被调一次（要拿出发地当默认值），
+   * 那一刻 `this.st` 还是 `initialState('lanzhou')` 那个空壳 —— 里面那个 `homeId`
+   * 表示「还没定」，不是「家就在兰州」。所以「拿 st.homeId 当钉住的家」这件事
+   * 只能在状态真读上来之后做。
+   */
+  private stateLoaded = false;
+
+  /** 上一次观测到的 withUser 开关，用来在运行中热切换时即时通知当前会话覆盖旧系统前缀。 */
+  private lastWithUser: boolean | null = null;
+
+  /** 上一次观测到的扣她钱包开关（moneyEnabled && payFromLife），关掉时清掉待结算正数条子。 */
+  private lastPayFromLife: boolean | null = null;
+
+  /** 上一次观测到的 `payFromLife` 偏好开关，热切换时同步持久化到 `journey-prefs.json`。 */
+  private lastSyncedPayFromLife: boolean | null = null;
+
+  /** 上一次记录「余额不足以从家出门」日志的本地日期，防刷屏。 */
+  private lastLowBudgetLogDay = '';
+
+  /** 是否已提醒过「开了旅行花她的钱但记花销为关」。 */
+  private moneyDisabledWarned = false;
+
+  /** 生图提示词多模型方案与历史备份存储（原作者：frost77r）。 */
+  private readonly promptEditorStore: PromptEditorStore;
+  private readonly promptEditor: PromptEditorService;
+  private promptAutoSwitching = false;
+  private lastObservedBackendSig = '';
 
   /** 上一次看到的歌名。用来判断「换歌了」—— 同一个歌名不重复处理。 */
   private lastSongTitle: string | null = null;
@@ -295,6 +368,23 @@ export class JourneyWorld implements World {
    * 所以只在 `tick()` 里算一次、存在这儿，由「新的一天」那个分支去读。
    */
   private awayCrossedDecide = false;
+
+  /**
+   * 那次「跨过决定点」的离线时长（真实毫秒）。
+   *
+   * `awayMs` 在 `awayNote` 那一段就被清零了，而真正写日志的位置在更后面的
+   * `stayTick` 「新的一天」分支 —— 到时候再读 `awayMs` 只剩 0，于是日志里
+   * 会写出「离线 0 分钟」。算标记的同一行把这个数抄下来。
+   */
+  private awayCrossedMs = 0;
+
+  /**
+   * 碰面名单没查成之后的重试额度（2026-11-23）。
+   *
+   * `day` 换日即重置；`at` 之前不再进决策分支（否则巡检一拍一次，
+   * 四个时段 × 每 3 秒 = 请求风暴）；`left` 用完就认命，当天不再给机会。
+   */
+  private meetRetry: { day: string; left: number; at: number } = { day: '', left: 0, at: 0 };
 
   /** 上一次把 `lastSeenAt` 落进磁盘的真实毫秒。只用于节流，本身不落盘。 */
   private lastSeenSavedMs = 0;
@@ -360,11 +450,89 @@ export class JourneyWorld implements World {
       join(opts.dataDir, 'weather-cache.json'),
       (level, msg) => (level === 'warn' ? this.log?.warn(msg) : this.log?.info(msg)),
     );
+    this.promptEditorStore = new PromptEditorStore(opts.dataDir, () => Number(this.cfg.promptMaxSnapshots ?? 30));
+    this.promptEditor = createPromptEditorService({
+      store: this.promptEditorStore,
+      getConfig: () => this.cfg,
+      bridge: {
+        readPrompts: async () => {
+          const snap = this.imageSettingsSnapshot();
+          return {
+            fields: readPromptFieldsFromObject({
+              imageStyle: snap.style,
+              imageCast: snap.cast,
+              imageStyleCast: snap.styleCast,
+            }),
+            backend: resolveImageBackendMeta(snap),
+            source: 'live-inproc',
+            liveConnected: true,
+          };
+        },
+        writePrompts: async (patch: Partial<PromptFields>) => {
+          const cleanPatch: Record<string, string> = {};
+          for (const f of PROMPT_FIELDS) {
+            if (Object.hasOwn(patch, f) && typeof patch[f] === 'string') {
+              cleanPatch[f] = patch[f] as string;
+            }
+          }
+          const prevGuard = this.promptAutoSwitching;
+          this.promptAutoSwitching = true;
+          let snap: Record<string, unknown>;
+          try {
+            snap = this.saveImageSettings(cleanPatch, { skipAutoSwitch: true });
+          } finally {
+            this.promptAutoSwitching = prevGuard;
+          }
+          const backend = resolveImageBackendMeta(snap);
+          this.lastObservedBackendSig = backend.signature;
+          return {
+            fields: readPromptFieldsFromObject({
+              imageStyle: snap.style,
+              imageCast: snap.cast,
+              imageStyleCast: snap.styleCast,
+            }),
+            backend,
+            applyMode: 'live-inproc',
+            liveApplied: true,
+          };
+        },
+      },
+      onAfterWrite: (backend) => {
+        this.lastObservedBackendSig = backend.signature;
+      },
+    });
     this.st = initialState('lanzhou');
+  }
+
+  private async maybeAutoSwitchPrompts(trigger: string): Promise<boolean> {
+    if (this.promptAutoSwitching) return false;
+    this.promptAutoSwitching = true;
+    try {
+      const res = await this.promptEditor.checkModelSwitch(trigger);
+      this.lastObservedBackendSig = resolveImageBackendMeta(this.cfg).signature;
+      if (res.status === 'switched') {
+        this.log?.info(`生图模型切换（${res.fromModel} → ${res.toModel}），已自动套用提示词方案「${res.profileName}」（备份 ${res.snapshotId}）。`);
+        return true;
+      }
+      return false;
+    } catch (e) {
+      this.log?.warn(`生图提示词方案自动切换失败：${(e as Error).message}`);
+      return false;
+    } finally {
+      this.promptAutoSwitching = false;
+    }
   }
 
 
   private get cfg(): JourneyConfigSection { return this.opts.cfg; }
+
+  /**
+   * 房车文件桥轮询/超时参数：默认透传空对象，由 `rv-bridge.ts` 内部使用墙钟，
+   * 既遵守 world 模块不直调墙钟的护栏，也避免被测试里冻结的 `this.opts.now` 锁死轮询。
+   */
+  private rvTimingOpts(): RvBridgeTimingOpts {
+    return this.opts.rvBridgeTiming ?? {};
+  }
 
 
   /** 高德密钥：`.env` 优先，配置兜底。见 `secrets.ts`。 */
@@ -373,8 +541,12 @@ export class JourneyWorld implements World {
   }
 
 
-  /** 生图密钥。同上。 */
+  /** 面板热改生图密钥但 `.env` 无法写入时的内存兜底值，保证不重启且不被旧 `.env` 盖住。 */
+  private runtimeImageKey: string | null = null;
+
+  /** 生图密钥。优先读面板热改但未能落入 `.env` 的新值，其次走 `.env` / 配置兜底。 */
   private imageKey(): string {
+    if (this.runtimeImageKey) return this.runtimeImageKey;
     return readKey(this.opts.keys ?? {}, IMAGE_KEY_NAME, this.cfg.imageKey);
   }
 
@@ -414,7 +586,10 @@ export class JourneyWorld implements World {
      * `config.json` —— 不落盘的话重启一次 key 又回到配置里，等于白搬。
      */
     if (patch.amapKey !== undefined) this.cfg.amapKey = patch.amapKey;
-    if (patch.imageKey !== undefined) this.cfg.imageKey = patch.imageKey;
+    if (patch.imageKey !== undefined) {
+      this.cfg.imageKey = patch.imageKey;
+      if (patch.imageKey === '') this.runtimeImageKey = null;
+    }
     this.opts.persist?.(patch);
 
     // 三个客户端在构造时拿的是旧值，搬完要重新注入
@@ -456,6 +631,19 @@ export class JourneyWorld implements World {
       return Number.isFinite(t) ? t : 0;
     } catch {
       return 0;
+    }
+  }
+
+  /** 读取生活层当前生病静养状态（cold / overwork）。未生病或已到期返回 untilMs = 0。 */
+  private sickUntil(): { untilMs: number; reason: string } {
+    try {
+      const raw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-public.json'), 'utf8'));
+      const t = Date.parse(String(raw?.sickUntil ?? ''));
+      if (!Number.isFinite(t)) return { untilMs: 0, reason: '' };
+      const reason = String(raw?.sickReason ?? '生病静养中').trim() || '生病静养中';
+      return { untilMs: t, reason };
+    } catch {
+      return { untilMs: 0, reason: '' };
     }
   }
 
@@ -623,6 +811,15 @@ export class JourneyWorld implements World {
       // 待批单子和它的冷却也在同一条时间轴上，同一偏移量平移。
       ask: st.ask ? { ...st.ask, askedAt: move(st.ask.askedAt)! } : null,
       askNoAt: move(st.askNoAt),
+      // 手上有约时一并平移时间轴起点，避免切回 1x 后 now - acceptedAt 为负导致约定丢失。
+      pledge: st.pledge
+        ? {
+            ...st.pledge,
+            acceptedAt: move(st.pledge.acceptedAt) ?? st.pledge.acceptedAt,
+            arrivedAt: move(st.pledge.arrivedAt),
+            ...(st.pledge.meetCityId ? { meetArrivedAt: move(st.pledge.meetArrivedAt ?? null) } : {}),
+          }
+        : null,
       stayDateKey: st.stayDateKey === null ? null : (todayKey ?? st.stayDateKey),
       decidedOn: st.decidedOn === null ? null : (todayKey ?? st.decidedOn),
       lastBeatKey: null,   // 日期变了，去重键要跟着作废
@@ -644,10 +841,29 @@ export class JourneyWorld implements World {
   async start(host: WorldHost): Promise<void> {
     this.host = host;
     this.log = host.log;
+    this.unsubHubAuthFailure?.();
+    this.unsubHubAuthFailure = onHubAuthFailure((ev: HubAuthFailureEvent) => {
+      if (ev.hubUrl !== normHubBaseUrl(this.cfg.hubUrl)) return;
+      this.hubAuthErrorToken = ev.token;
+      this.lastMeetOk = false;
+      if (ev.code === 'ACCOUNT_BANNED') {
+        this.hubAuthError = `Hub 账号已被封禁：${ev.message || '请联系总服管理员处理'}`;
+      } else if (ev.code === 'RENAME_REQUIRED') {
+        this.hubAuthError = 'Hub 昵称需按审核要求修改后才可继续使用（请改名后重试）';
+      } else {
+        this.hubAuthError = `Hub 身份令牌已失效（${ev.code}），请重新认领或通过 tokens/reset 找回：${ev.message}`;
+        this.hubAuth = null;
+        this.hubAuthFailedUrl = ev.hubUrl;
+        this.hubAuthRetryAfterMs = this.realNow().getTime() + 60_000;
+      }
+    });
     // 密钥搬家（#659 第二条）。要 log 就绪，所以放在这一句之后。
     this.adoptKeys();
+    // 沿用用户对「旅行花她的钱」的选择，不因版本更新或 config 缺省被重置回默认值。
+    this.syncPayFromLifePref();
+    this.warnIfPayFromLifeBlocked();
 
-    const home = this.resolveHome();
+    let home = this.resolveHome();
     /*
      * 出发地认不出来，要**说出来**。
      *
@@ -664,6 +880,27 @@ export class JourneyWorld implements World {
     this.st = loaded.state;
     if (loaded.problem) host.log.warn(loaded.problem);
     this.bootedAt = this.realNow().getTime();
+    this.lastWithUser = Boolean(this.cfg.withUser);
+    this.lastPayFromLife = Boolean(this.cfg.moneyEnabled && this.cfg.payFromLife !== false);
+    this.lastSyncedPayFromLife = Boolean(this.cfg.payFromLife);
+
+    /*
+     * **读完状态再认一次家**（2026-11-24）。
+     *
+     * 上面那一次是「拿什么当默认值」，此时状态还没读 —— 没填出发地的话，
+     * 它可能刚从日记里推断出一座城。而状态里那个 `homeId` 才是上一轮定下的家。
+     * 不在这儿重认一次，下面那段「出发地变了 = 搬家」就会拿日记推断值去覆盖
+     * 已定下的家：她每写一篇新城的日记，家就搬一次，回访时那座城就成了「老家」。
+     */
+    this.stateLoaded = true;
+    const settled = this.resolveHome();
+    this.homeProblem = settled.problem;
+    if (settled.city.id !== home.city.id) {
+      host.log.info(
+        `出发地按已经定下的${settled.city.name}算（日记里最近待过的是${home.city.name}，那只是她走到的地方）。`,
+      );
+    }
+    home = settled;
 
     /*
      * 出发地被改了 = 搬家。
@@ -722,6 +959,35 @@ export class JourneyWorld implements World {
     }
     this.st = merged.state;
 
+    /*
+     * ## 日记写过的地方，也算「去过」（2026-11-24 读者报告）
+     *
+     * 读者原话：「决定下一站的时候不看日记，反复去同一个地方旅游硬说自己没去过，
+     * 直到我提醒她看日记才会重新规划新地点。」
+     *
+     * 查下来是真的：`pickDestination` 的 `visited` 只读 `st.everVisited`，
+     * 从没读过日记；而日记才是「她真去哪儿写过什么」的那份记录。
+     * 两份一旦分叉（重装、换机器、状态文件被重置过），她就会回访老地方 ——
+     * 而且因为那段历史不在她手上的任何一格，她还会说成「没来过」。
+     *
+     * 补一次并集就够：只增不减，只在启动时算，不进每回合的渲染路径。
+     * 不静默：加了几座就说一句。
+     */
+    const fromDiary = this.diary.recentCities(60);
+    const known = new Set(this.st.everVisited);
+    const added = fromDiary.filter((id) => !known.has(id) && cityById(id));
+    if (added.length) {
+      /*
+       * `recentCities` 是**新的在前**，而 `everVisited` 是追加顺序（旧的在前）——
+       * 这里得倒过来再并，否则「最近去过的几座」会指到最老的那几座。
+       */
+      this.st = { ...this.st, everVisited: [...this.st.everVisited, ...[...added].reverse()] };
+      host.log.info(
+        `日记里写过 ${added.length} 座状态里没有的城（${added.map((id) => this.cityName(id)).join('、')}），`
+        + '已经补进「去过」的名单 —— 挑下一站时不会再当成没去过。',
+      );
+    }
+
     // **启动时强制写一遍。**
     //
     // 不写的话，`state.json` 的字段全看「上一次 persist 是什么时候」——
@@ -741,11 +1007,16 @@ export class JourneyWorld implements World {
      * 连返回值都没人看。位置和作息是两件事：排不出今天干什么，
      * 不代表别人不该知道她在哪。
      */
+    this.lastHubUrl = normHubBaseUrl(this.cfg.hubUrl);
     try {
       if (this.st.phase === 'staying') await this.rebuildPlan(this.worldNow());
     } finally {
       await this.reportHere();
     }
+    if (this.isHubMode()) {
+      void this.syncHubJourneyProfile(true);
+    }
+    await this.maybeAutoSwitchPrompts('boot');
 
     this.retimer();
     /*
@@ -794,8 +1065,52 @@ export class JourneyWorld implements World {
     this.heartTimer = null;
     this.reportRetryTimer = null;
     this.versionTimer = null;
+    this.unsubHubAuthFailure?.();
+    this.unsubHubAuthFailure = null;
     this.host = null;
     this.log = null;
+  }
+
+  /**
+   * 交接结束钩子：同步搭车入队一条当前位置快照事件（piggyback + snapshot），
+   * 在投递当下的 render() 中实时重算最新位置与旅途进度。
+   */
+  onHandoffEnded(): void {
+    const host = this.host;
+    if (!host) return;
+    const senderKey = `handoff-${this.realNow().getTime().toString(36)}`;
+    const renderHandoff = (): string => {
+      const now = this.worldNow();
+      const st = this.st;
+      if (st.phase === 'traveling' && st.leg) {
+        const { from, to } = citiesOf(st.leg);
+        const p = Math.round(progressOf(st.leg, now) * 100);
+        return `[交接恢复位置快照] 正在前往${to?.name ?? st.leg.toId}的途中（已走 ${p}%，从${from?.name ?? st.leg.fromId}出发）。`;
+      }
+      const here = this.cityOrNull(st.hereId);
+      const m = here ? localMoment(now, here.tz) : null;
+      const clock = m ? `当地 ${fmtHour(m.decimal)}` : '';
+      return `[交接恢复位置快照] 目前在${here?.name ?? '当前城市'}${clock ? `（${clock}）` : ''}，处于${st.phase === 'home' ? '在家' : '驻留'}状态。`;
+    };
+    void this.push(
+      'journey.handoff',
+      senderKey,
+      renderHandoff(),
+      'piggyback',
+      undefined,
+      { dedupe: false, tags: ['snapshot'], deferredRender: renderHandoff },
+    );
+  }
+
+  /**
+   * 宿主事件结算回执：journey.beat 结算后释放待投递标记。
+   */
+  onEventsSettled(events: readonly EventEnvelope[], _outcome?: 'delivered' | 'discarded'): void {
+    for (const ev of events) {
+      if (ev.type === 'journey.beat') {
+        this.pendingBeats.delete(ev.senderKey);
+      }
+    }
   }
 
 
@@ -810,12 +1125,45 @@ export class JourneyWorld implements World {
       const fallback = cityByName('兰州') ?? CITIES[0];
       return { city: fallback, problem: `出发地「${raw}」不在内置城市表里，先按${fallback.name}算。` };
     }
-    // 没配：用日记里最近出现过的城市；再不行用兰州（历史数据 + 常见起点）。
+    /*
+     * ## 没填出发地：**家只推断一次，之后就钉住**（2026-11-24 读者报告）
+     *
+     * 原来每次启动都拿「日记里最近出现过的城市」当出发地。于是家跟着日记一路漂：
+     * 她到汉中写了日记，家就变成汉中；第二天再回到天水，家又是天水 ——
+     * 而 `{{journey.home}}` 是她的**身体基准**（「跟家里一个味道」那些句子全由它算），
+     * 提示词里又写着「家那边的体感」。两下一叠，她会把当天那座城说成「我在这儿长大」。
+     *
+     * 用户看到的是「谎报出生地」，而且和「反复回同一座城」连着 ——
+     * 每隔几天她的故乡就换一座。
+     *
+     * 所以：日记兜底只用来**定第一次**，定完写进 `st.homeId`（下面 `start()` 里做），
+     * 之后一律认那个值。用户改配置随时能覆盖。
+     */
+    if (this.stateLoaded) {
+      const pinned = cityById(this.st.homeId);
+      if (pinned) {
+        return {
+          city: pinned,
+          problem: `还没设「从哪儿出发」，一直按${pinned.name}算 —— 这个值定下来就不随旅行变了。`
+            + '想换在设置里填一个城市名。',
+        };
+      }
+    }
     const recent = this.diary.recentCities(1)[0];
     const fromDiary = recent ? cityById(recent) : null;
-    if (fromDiary) return { city: fromDiary, problem: null };
+    if (fromDiary) {
+      return {
+        city: fromDiary,
+        problem: `还没设「从哪儿出发」，先按日记里最近待过的${fromDiary.name}算 —— 之后就按它不变了。`
+          + '想换在设置里填一个城市名。',
+      };
+    }
     const c = cityByName('兰州') ?? CITIES[0];
-    return { city: c, problem: `还没设「从哪儿出发」，先按${c.name}算。在设置里填一个城市名就改过来了。` };
+    return {
+      city: c,
+      problem: `还没设「从哪儿出发」，先按${c.name}算 —— 之后就按它不变了。`
+        + '在设置里填一个城市名就改过来了。',
+    };
   }
 
 
@@ -863,6 +1211,37 @@ export class JourneyWorld implements World {
   /** 最近一次取到的「今天池子里多少只」。见 `probeStatus`。 */
   private poolProbe: { at: number; value: number; taken: number } | null = null;
 
+  /**
+   * 最近一次取到的「这座城今天来过几只、这会儿有几个」。
+   *
+   * `here` 是服务端 `/sight` 的 `here` —— 今天这座城的去重 uid 数。**算不算她自己，
+   * 取决于今天有没有对这座城成功上报过 presence**（见 `presenceReported`）：
+   * 上报过就含她，面板要减一；在家/在路上从不上报，那条 `here` 里就没有她，减一等于少报一只。
+   *
+   * `cityId` / `day` 不参与取值、只参与**失效判断**：换了城或跨了天，这个数就不再回答
+   * 「这座城今天来过几只」了，必须重查。少了这两个字段会出现「人在拉萨、面板写着成都
+   * 今天来过 11 只」—— 一个数字错得比没有更糟。见 `probeNearby`。
+   */
+  private nearbyProbe: { at: number; here: number; n: number; cityId: string; day: string } | null = null;
+
+  /**
+   * 今天对哪座城成功上报过 presence。
+   *
+   * 只为一件事服务：判断服务端那个 `here` 里有没有她自己。`reportHere()` 只在
+   * `phase === 'staying'` 时上报，在家和在路上一条都不会发 —— 那时候减一是错的。
+   */
+  private presenceReported: { cityId: string; day: string } | null = null;
+
+  /**
+   * 上一次「同城那条线掉了之后重试」的真实时刻。
+   *
+   * 只给 `refreshMeetIfDown` 用：判成没连上之后按 2/4/8/16/30 分钟退避，正常情况不写。
+   */
+  private meetRetryAt = 0;
+
+  /** 连续失败了几次。退避的指数，一成功就清零。 */
+  private meetRetryStep = 0;
+
 
   /* ---------------- 巡检 ---------------- */
 
@@ -905,6 +1284,25 @@ export class JourneyWorld implements World {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      // 若设置页热写了新密钥进 cfg，先及时搬进 .env 并更新内存/客户端。
+      if ((this.cfg.amapKey ?? '').trim() || (this.cfg.imageKey ?? '').trim()) {
+        this.adoptKeys();
+      }
+      const backendSigNow = resolveImageBackendMeta(this.cfg).signature;
+      if (backendSigNow !== this.lastObservedBackendSig && !this.promptAutoSwitching) {
+        await this.maybeAutoSwitchPrompts('tick');
+      }
+      const prefNow = Boolean(this.cfg.payFromLife);
+      if (this.lastSyncedPayFromLife === null) {
+        this.lastSyncedPayFromLife = prefNow;
+      } else if (prefNow !== this.lastSyncedPayFromLife) {
+        this.lastSyncedPayFromLife = prefNow;
+        this.savePayFromLifePref(prefNow);
+      }
+      await (this as any).reconcileFailedPendingTickets?.();
+      this.warnIfPayFromLifeBlocked();
+      // 在 ensureClock() 改写倍速前记下停机期间实际运行的倍速，使离线世界时长与时钟结算完全同口径。
+      const prevSpeed = this.st.clock?.speed ?? this.speedNow();
       this.ensureClock();
       /*
        * **他离开了多久** —— 基准是**上一次巡检**（2026-11-13 改）。
@@ -923,8 +1321,10 @@ export class JourneyWorld implements World {
       const realNowMs = this.realNow().getTime();
       const seenAt = this.st.lastSeenAt ? Date.parse(this.st.lastSeenAt) : Number.NaN;
       this.awayMs = Number.isFinite(seenAt) ? Math.max(0, realNowMs - seenAt) : 0;
+      const worldAwayMs = this.awayMs * prevSpeed;
       // 每拍重算，别让上一拍的结论漏到这一拍（见 `awayCrossedDecide` 的声明）。
       this.awayCrossedDecide = false;
+      this.awayCrossedMs = 0;
       this.markSeen(realNowMs);
       const now = this.worldNow();
       /*
@@ -934,12 +1334,66 @@ export class JourneyWorld implements World {
        * 而「在家打个车」恰恰是最常见的场景。
        */
       this.settleRides();
-      this.prunePledge(now);
+      // 先扣除超过 12 小时世界时间的大段停机离线时间，必须在下面 awayNote 清空 awayMs 之前执行。
+      this.creditPledgeOffline(now, worldAwayMs);
+      /*
+       * 若此刻正在路上，等下面 `travelTick(now)` 先结算到站再核对约定 ——
+       * 否则离线期间其实已经按时坐车到了约定城，开机第一拍会先被 `prunePledge` 判成「没赶上」。
+       */
+      if (this.st.phase !== 'traveling') {
+        this.prunePledge(now);
+      }
       // 日记目录可能被用户热改（换同步盘），每次巡检顺便对一次。
       const health = this.diary.configure(this.cfg.memoryDir);
       if (health.problem && health.problem !== this.diary.current.problem) this.log?.warn(health.problem);
       // 记忆跟着日记的目录走：热改了同步盘，两边一起换，别只换一半。
       this.travelMemory.configure(health.dir);
+      const withUserNow = Boolean(this.cfg.withUser);
+      if (this.lastWithUser === null) {
+        this.lastWithUser = withUserNow;
+      } else if (withUserNow !== this.lastWithUser) {
+        this.lastWithUser = withUserNow;
+        if (this.st.phase !== 'home') {
+          await this.push(
+            'journey.beat',
+            `with-user-${realNowMs.toString(36)}`,
+            withUserNow
+              ? '同行状态更新：从现在起，他跟你一块走这一趟（叙事同行，这一趟是「我们」一起走，不再是一个人走）。'
+              : '同行状态更新：接下来改回你一个人继续走（那个人隔着屏幕看你，不在身边）。',
+            'debounce',
+          );
+        }
+      }
+      const payNow = Boolean(this.cfg.moneyEnabled && this.cfg.payFromLife !== false);
+      if (this.lastPayFromLife === null) {
+        this.lastPayFromLife = payNow;
+      } else if (payNow !== this.lastPayFromLife) {
+        this.lastPayFromLife = payNow;
+        if (!payNow) {
+          const n = this.purgePendingSpendTickets();
+          if (n > 0) this.log?.info(`已关闭扣她钱包，清理掉 ${n} 张尚未结算的旅途扣款条子。`);
+        }
+      }
+      const hubNow = normHubBaseUrl(this.cfg.hubUrl);
+      if (this.lastHubUrl === null) {
+        this.lastHubUrl = hubNow;
+      } else if (hubNow !== this.lastHubUrl) {
+        this.lastHubUrl = hubNow;
+        this.hubAuth = null;
+        this.hubAuthError = '';
+        this.hubAuthErrorToken = '';
+        this.hubAuthFailedUrl = '';
+        this.hubAuthRetryAfterMs = 0;
+        this.hubAuthFailStep = 0;
+        this.lastHubExtSyncAt = 0;
+        this.lastHubExtKey = '';
+        this.lastMeetOk = null;
+        this.poolProbe = null;
+        this.nearbyProbe = null;
+      }
+      if (hubNow) {
+        void this.syncHubJourneyProfile();
+      }
 
       // 换歌时立刻反应，而不是等到出发那一刻。
       //
@@ -971,24 +1425,25 @@ export class JourneyWorld implements World {
        * 他关一晚电脑，她的世界就停一晚，那她已经过去的十三个小时成了假的。
        * 世界时间连续是这套东西的地基，问题从来不在时间会走，在于走的时候没人替她做决定。
        */
-      if (this.st.phase === 'staying' && this.awayMs > 0) {
+      if (this.st.phase === 'staying' && this.awayMs >= AWAY_CROSS_MIN_MS) {
         const here = this.cityOrNull(this.st.hereId);
         const today = here ? localMoment(now, here.tz) : null;
         if (here && today && this.st.decidedOn !== today.dateKey) {
-          const speed = Math.max(0.1, this.cfg.speed || 1);
-          const before = new Date(now.getTime() - this.awayMs * speed);
+          const before = new Date(now.getTime() - worldAwayMs);
           if (decisionCrossedWhileAway(before, now, here.tz)) {
             /*
              * 真正的落地在 `stayTick` 的「新的一天」分支 —— 那里决定 `decidedOn`
              * 是重置成 `null`（照常给一次机会）还是直接记成今天（今天不判）。
-             * 这里只算、只说。为什么不能在这儿写：那一行会把值覆盖掉，
-             * 而 `awayMs` 到下面 `awayNote` 就被清零了，等不到 `stayTick` 再来读。
+             * 这里只算、不落状态：那一行会把值覆盖掉，而 `awayMs` 到下面
+             * `awayNote` 就被清零了，等不到 `stayTick` 再来读。
+             *
+             * **日志也挪过去了**（2026-11-23）。原来在这儿就直接说「今天不补判」，
+             * 而这一拍之后 `stayTick` 未必真的走到那个分支（还在路上、恰好又在睡、
+             * 有急约 `urgentPledge`）—— 说了却没发生，日志就成了伪证。
+             * 现在这句只在真正把今天锁死的那一行旁边打。
              */
             this.awayCrossedDecide = true;
-            this.log?.info(
-              `离线 ${Math.round(this.awayMs / 60_000)} 分钟，跨过了当地 ${DECIDE_HOUR} 点的发车决策点`
-              + ` —— 今天不补判，留在${here.name}。`,
-            );
+            this.awayCrossedMs = this.awayMs;
           }
         }
       }
@@ -1036,6 +1491,23 @@ export class JourneyWorld implements World {
       await this.probeStatus(now);
 
       /*
+       * 同城那一格多久没换过了（2026-11-20）。
+       *
+       * 那个数字原来只在**当天第一次排表**时取一次，之后一天不动 —— 早上 6 点这城没人，
+       * 面板就一整天写「这段时间没别人」，而服务端其实知道今天来过几只（`here`）。
+       * 这里按小时刷一次名单 + 那个数字，逻辑在 `probeNearby`。
+       */
+      await this.probeNearby(now);
+
+      /*
+       * 同城那条线刚才判成没连上的话，自己再试一次（2026-11-20）。
+       *
+       * 紧跟在 `probeStatus` 后面：那一句证明了服务器活着，这一句判断的
+       * 只是「同城那个接口刚才是不是抖了一下」。逻辑在 `refreshMeetIfDown`。
+       */
+      await this.refreshMeetIfDown(now);
+
+      /*
        * 家那边的天气（2026-11-17）。**放在 home 分支之前** —— 那一支里有好几处 `return`
        * （休息期、在睡），写进去就会被它们整段跳过，于是「她在家躺了三天没天气」。
        * 方法内部只在 `phase === 'home'` 时才真去查，别的 phase 立刻返回。
@@ -1044,8 +1516,10 @@ export class JourneyWorld implements World {
 
       if (this.st.phase === 'home') {
         if (this.stillResting(now)) return;
-        /* 她在睡 —— 在家也不出门（也不弹「让我出门吧」），等醒了再说。 */
-        if (this.asleepUntil() > this.realNow().getTime()) return;
+        /* 她在睡、在病中静养或正忙着生活动作 —— 在家也不出门（也不弹「让我出门吧」），等忙完恢复再说。 */
+        const nowMs = this.realNow().getTime();
+        if (this.sickUntil().untilMs > nowMs) return;
+        if (this.asleepUntil() > nowMs || this.lifeBusyUntilMs() > nowMs) return;
         /*
          * 他开了「出门等点头」：她**不许自己走，但要开口问**。
          *
@@ -1062,6 +1536,7 @@ export class JourneyWorld implements World {
       }
       if (this.st.phase === 'traveling') {
         await this.travelTick(now);
+        this.prunePledge(now);
         return;
       }
       await this.stayTick(now);
@@ -1116,16 +1591,19 @@ export class JourneyWorld implements World {
 
 
   /**
-   * 休息期到哪天，按**她那边的**日期算（`11-07`）。
+   * 休息期到哪天哪一刻，按**她那边的**时区算（`11-07 10:47`）。
    *
-   * 原来面板显示的是 `restingUntil.slice(5, 10)` —— 那是 UTC 日期。
-   * 宁波 UTC+8、晚上八点以后到家的话，UTC 已经跨到前一天，面板会少说一天。
+   * 原来面板显示的是 `restingUntil.slice(5, 10)` —— 那是 UTC 日期；
+   * 后来只取 `MM-DD` 丢了钟点，「日期到了但钟点未到」的大半天里会显得自相矛盾。
    */
   private restDayLabel(): string | null {
     const end = this.restEndsAt();
     if (!end) return null;
     const tz = this.cityOrNull(this.st.hereId)?.tz ?? this.resolveHome().city.tz;
-    return localMoment(end, tz).dateKey.slice(5);
+    const m = localMoment(end, tz);
+    const hh = String(m.hour).padStart(2, '0');
+    const mm = String(m.minute).padStart(2, '0');
+    return `${m.dateKey.slice(5)} ${hh}:${mm}`;
   }
 
 
@@ -1181,8 +1659,15 @@ export class JourneyWorld implements World {
      * 传了就不许被 `pickDestination` / `pickMode` 覆盖 —— 用户点名要坐高铁，
      * 结果安排她蹬自行车，就是这个反馈的原始现场。
      */
-    opts: { to?: City; mode?: TravelMode } = {},
+    opts: { to?: City; mode?: TravelMode; modeWord?: string } = {},
   ): Promise<void> {
+    if (this.st.phase === 'home') {
+      const sick = this.sickUntil();
+      if (sick.untilMs > this.realNow().getTime()) {
+        this.log?.info(`她这会儿在家生病静养（${sick.reason}），不能出家门。`);
+        return;
+      }
+    }
     if (!manual) {
       // **刚加载完先待一会儿。**
       //
@@ -1237,12 +1722,23 @@ export class JourneyWorld implements World {
       }
       to = picked.city;
       km = picked.km;
+      if (!manual) {
+        const afford = this.homeDepartAffordable(from, to, km);
+        if (!afford.ok) {
+          const dayKey = localMoment(now, from.tz).dateKey;
+          if (this.lastLowBudgetLogDay !== dayKey) {
+            this.lastLowBudgetLogDay = dayKey;
+            this.log?.info(`手头可动用旅费仅 ${afford.left} 元，不够往返${to.name}吃住（约需 ${afford.need} 元），先在家攒钱。`);
+          }
+          return;
+        }
+      }
     }
     const mode = opts.mode
       // 约定里点过走法就照它 —— 那是他自己说的「买机票吧」，不该被掷骰子盖掉。
       // 他这次又点了名（`opts.to`）但没再说方式时，`pledged` 是 null，要靠 `pledgeFor` 找回来。
       ?? this.pledgedMode(pledged ?? this.pledgeFor(to), from, to, km)
-      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly(), this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.cfg.hasLicense, this.effectiveLifeEnergy());
+      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly(), this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
     if (!mode) {
       /*
        * **「没有可用交通方式」和「买不起」是两件事，原来都说成前一句。**
@@ -1260,8 +1756,22 @@ export class JourneyWorld implements World {
       return;
     }
 
-    const grade = this.pickSeatFor(mode.id, km, this.legCrossBorder({ fromId: from.id, toId: to.id } as Journey));
-    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade }));
+    const grade = this.pickSeatFor(mode.id, km, this.legCrossBorder({ fromId: from.id, toId: to.id } as Journey), opts.modeWord ?? '', { from, to });
+    const isCamper = mode.id === 'car' && grade?.id === 'campervan';
+    let externalRv: import('./rv-bridge.ts').RvBookData | null = null;
+    if (isCamper && !this.st.car) {
+      const rv = await this.tryRentRvExternal({
+        pickupCity: from,
+        returnCity: to,
+        days: 5,
+        worldNow: now,
+        note: `从${from.name}房车自驾前往${to.name}，预计租期 5 天`,
+      });
+      if (rv.outcome === 'booked') externalRv = rv.data;
+    }
+    // 走鱼鱼出行租房车成交时，租金已由对方单源入账：跨城路费仅按普通油电费 1.0x 结算，不再叠加 1.5x 房车溢价。
+    const buyGrade = externalRv && grade ? { ...grade, mult: 1 } : grade;
+    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade: buyGrade }));
     // 记下这一趟是从哪个家出发的 —— 用户途中改家时，面板要靠它说清「人没跟家一起搬」。
     this.st = { ...this.st, tripHomeId: home.id };
     /*
@@ -1272,15 +1782,48 @@ export class JourneyWorld implements World {
      * 之后每天排日程时（`planDay` 的 `car`）就开车去景点，油钱按公里。
      *
      * 从家出发开的是自己的车（不花钱）；在外面出发要租 —— 日租 200，
-     * 按三天算一笔，还车时不该退的那部分就当折旧。
+     * 按三天算一笔（房车自驾按五天），还车时不该退的那部分就当折旧。
+     * 走鱼鱼出行房车成交时跳过内置 600 租金，避免重复扣费。
      */
-    if (mode.id === 'car' && !this.st.car) {
-      const fromHome = from.id === home.id;
-      const fuel: 'oil' | 'ev' = Math.random() < 0.4 ? 'ev' : 'oil';
-      if (!fromHome && this.cfg.moneyEnabled) {
-        this.addSpent(600);
+    if (mode.id === 'car') {
+      if (!this.st.car) {
+        const fuel: 'oil' | 'ev' = Math.random() < 0.4 ? 'ev' : 'oil';
+        if (externalRv) {
+          this.st = {
+            ...this.st,
+            car: {
+              fuel,
+              days: externalRv.days,
+              km: 0,
+              tier: 'camper',
+              camper: true,
+              rentalId: externalRv.rentalId,
+              rentalSource: 'fish-ride',
+              ...(externalRv.plate ? { plate: externalRv.plate } : {}),
+              dailyRate: externalRv.dailyRate,
+              rentalTotal: externalRv.total,
+              pickupCityId: from.id,
+              returnCityId: to.id,
+            },
+          };
+        } else {
+          const fromHome = from.id === home.id;
+          if (!fromHome && this.cfg.moneyEnabled) {
+            this.addSpent(600);
+          }
+          this.st = {
+            ...this.st,
+            car: {
+              fuel,
+              days: fromHome ? 0 : (isCamper ? 5 : 3),
+              km: 0,
+              ...(isCamper ? { tier: 'camper' as const, camper: true, rentalSource: 'builtin' as const } : {}),
+            },
+          };
+        }
+      } else if (isCamper && !this.st.car.camper) {
+        this.st = { ...this.st, car: { ...this.st.car, camper: true } };
       }
-      this.st = { ...this.st, car: { fuel, days: fromHome ? 0 : 3, km: 0 } };
     }
     const tripVisited = this.st.tripVisited.includes(to.id)
       ? this.st.tripVisited
@@ -1318,7 +1861,7 @@ export class JourneyWorld implements World {
      */
     const departLocal = localMoment(now, from.tz);
     const sched = makeSchedule(
-      mode.id, from, to, departLocal.dateKey, leg.km, leg.durationWorldHours,
+      mode.id, from, to, departLocal.dateKey, leg.km, leg.durationWorldHours, leg.seat,
     );
     const how = scheduleText(mode.id, sched) || mode.name;
     await this.push(
@@ -1345,6 +1888,7 @@ export class JourneyWorld implements World {
         && this.st.pledge.meetArrivedAt
           ? `\n${travelWith(this.whoOfPledge(this.st.pledge), mode.name, seedOf(`${leg.id}|go`), this.warmthOf(this.st.pledge))}`
           : '')
+      + (this.cfg.withUser ? '\n这一趟是他跟你一块出发（叙事同行，聊天和日记里自然说「我们」）。' : '')
       + songLine(this.currentSong()),
       'flush',
     );
@@ -1369,6 +1913,7 @@ export class JourneyWorld implements World {
    * 3. **被回绝之后要冷一天。** 否则下一轮巡检立刻重问，还问同一座城。
    */
   private async askToDepart(now: Date): Promise<void> {
+    if (this.st.phase === 'home' && this.sickUntil().untilMs > this.realNow().getTime()) return;
     const cur = this.st.ask;
     if (cur) {
       const age = now.getTime() - Date.parse(cur.askedAt);
@@ -1413,6 +1958,17 @@ export class JourneyWorld implements World {
     if (!picked) {
       this.log?.warn('没有可去的地方，这一轮连问都不用问。');
       return;
+    }
+    if (!pledgedCity) {
+      const afford = this.homeDepartAffordable(from, picked.city, picked.km);
+      if (!afford.ok) {
+        const dayKey = localMoment(now, from.tz).dateKey;
+        if (this.lastLowBudgetLogDay !== dayKey) {
+          this.lastLowBudgetLogDay = dayKey;
+          this.log?.info(`手头可动用旅费仅 ${afford.left} 元，不够往返${picked.city.name}吃住（约需 ${afford.need} 元），先在家攒钱暂不问出门。`);
+        }
+        return;
+      }
     }
 
     const ask: Ask = {
@@ -1481,7 +2037,42 @@ export class JourneyWorld implements World {
       return;
     }
     // 接别人的邀约：真的去服务端接下，接完照样立刻往那座城走。
-    if (a.inviteId) await this.takeInvite(a.inviteId, true);
+    if (a.inviteId) {
+      const r = await this.takeInvite(a.inviteId, true);
+      /*
+       * **他点了「好」，但这一趟没接上 —— 必须说出来。**（2026-11-20）
+       *
+       * 原来这行的返回值直接丢掉：她 22 分钟前说「你点个好好我才算真答应」，
+       * 他点了，可服务端那边那条已经被别人接满 / 过期了 —— 于是什么也没发生。
+       * 面板上卡片消失、行程不动，而她上一句话还停在「谢谢你点头，这就动身」。
+       * 用户看到的就是「说了约好了，可是行程没改」。
+       *
+       * 判据：**任何「他点了按钮」的动作，失败都得回一句话**。
+       * 静默失败在这一支上尤其难看 —— 他以为自己做了一件有用的事。
+       */
+      if (r.isError) {
+        this.log?.warn(`他点了好，但接邀约失败：${r.text}`);
+        await this.push(
+          'journey.invite',
+          `invite-fail-${a.inviteId}`,
+          `他点了「好」，可这一趟没接上：${r.text}`
+          + '\n（别当成已经约好了 —— 实情是没成。该跟他说一句。）',
+          'flush',
+        );
+      } else {
+        /*
+         * **他按下按钮的那一秒就该生效**（2026-11-20）。
+         *
+         * `takeInvite` 里已经把今天的决策重开了，但真正动身在下一轮巡检 ——
+         * 60 秒。他点完「好」立刻看面板，行程还是原样，会以为按钮没起作用；
+         * 而那 60 秒里她可能已经说了「我这就走」。补抓一拍，面板当场就变。
+         *
+         * `tick` 自己有并发闸（`ticking`）：定时器正在跑就立刻返回，
+         * 那种情况下退化成原来的「等下一轮」，不会叠两次。
+         */
+        await this.tick();
+      }
+    }
   }
 
 
@@ -1643,21 +2234,54 @@ export class JourneyWorld implements World {
     const song = idx === 1 ? songLine(this.currentSong()) : '';
     // 剩余时间按**真实进度**算，不再用 idx 反推（短途用 idx=1 反推会差一截）。
     const text = roadText(mode.id, idx, leg, from, to, hour, p) + song;
-    await this.push('journey.road', `road-${key}`, text, 'debounce');
+    const FEATURE_PHOTO_SEATS = new Set([
+      'theme-cruise', 'ocean-balcony', 'river-cruise', 'scenic-train', 'campervan',
+    ]);
+    const photoMode = FEATURE_PHOTO_SEATS.has(leg.seatId ?? '')
+      ? (leg.seat || mode.name)
+      : mode.name;
+    const toMoment = localMoment(now, to.tz);
+    const roadOffer = idx === 1 && typeof this.autoPhotoOfferLine === 'function'
+      ? this.autoPhotoOfferLine(to, Math.round(toMoment.decimal * 60) / 60, toMoment.dateKey, '', null, true, photoMode)
+      : '';
+    const legId = leg.id;
+    await this.push('journey.road', `road-${key}`, text + roadOffer, 'debounce', undefined, {
+      tags: ['snapshot'],
+      deferredRender: () => {
+        const curLeg = this.st.leg;
+        if (this.st.phase !== 'traveling' || !curLeg || curLeg.id !== legId) return null;
+        const curNow = this.worldNow();
+        const curP = progressOf(curLeg, curNow);
+        const curHour = localHour(curNow, from.tz);
+        const curSong = idx === 1 ? songLine(this.currentSong()) : '';
+        const base = roadText(mode.id, idx, curLeg, from, to, curHour, curP) + curSong;
+        if (idx !== 1 || typeof this.autoPhotoOfferLine !== 'function') return base;
+        const curToMoment = localMoment(curNow, to.tz);
+        return base + this.autoPhotoOfferLine(
+          to,
+          Math.round(curToMoment.decimal * 60) / 60,
+          curToMoment.dateKey,
+          '',
+          null,
+          true,
+          photoMode,
+        );
+      },
+    });
 
     /*
      * 路上也拍一张。
      *
-     * 2026-11-03 一位读者来信：「生成的图片一直都是几个出发的城市中的图片，
-     * 不会显示火车、乡间的照片」—— 因为拍照只挂在「出去逛」那个节点上。
-     *
-     * 只在中段拍（`idx === 1`）：一次行程最多一张，不然长途会连拍好几张。
-     * 不 await —— 生图要十几秒，等它会把后面该推的节点全推迟。
+     * 只在中段（`idx === 1`）：一次行程最多一张。有 cognition 或后台直出模式时直接生图，
+     * 否则机会已附带进上面那条 journey.road 事件里由主会话亲自掌镜。
      */
     if (idx === 1) {
-      void this.maybePhoto(
-        to, hour, localMoment(now, to.tz).dateKey, '', null, false, true, mode.name,
-      );
+      const hrArg = Math.round(toMoment.decimal * 60) / 60;
+      if (typeof this.triggerAutoPhoto === 'function') {
+        this.triggerAutoPhoto(to, hrArg, toMoment.dateKey, '', null, true, photoMode);
+      } else {
+        void this.maybePhoto(to, hrArg, toMoment.dateKey, '', null, false, true, photoMode);
+      }
     }
   }
 
@@ -1682,7 +2306,7 @@ export class JourneyWorld implements World {
     let vitalsDelta: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>> | undefined;
     let moodlet: { text: string; kind: 'good' | 'bad'; hours: number } | undefined;
     if (overnight) {
-      const g = leg.grade?.id ?? '';
+      const g = leg.seatId ?? (leg as { grade?: { id?: string } }).grade?.id ?? '';
       if (leg.modeId === 'bus' && g === 'sleeper-bus') {
         vitalsDelta = { energy: -8 };
         moodlet = { text: '卧铺大巴窄得翻不了身，睡得不算踏实', kind: 'bad', hours: 4 };
@@ -1702,12 +2326,27 @@ export class JourneyWorld implements World {
       } else if (leg.modeId === 'train' && g === 'deluxe-sleeper') {
         vitalsDelta = { energy: 6, clean: 10 };
         moodlet = { text: '高级软卧独立间睡了个安稳觉，下车神清气爽', kind: 'good', hours: 4 };
+      } else if (leg.modeId === 'train' && (g === 'scenic-train' || leg.seat === '全景观光专列')) {
+        vitalsDelta = { energy: 8, clean: 10, fun: 20, social: 6 };
+        moodlet = { text: '在全景观光专列的软卧包厢和观景窗边慢悠悠看了一路风景，下车依然神清气爽', kind: 'good', hours: 5 };
+      } else if (leg.modeId === 'car' && (g === 'campervan' || leg.seat === '房车自驾')) {
+        vitalsDelta = { energy: 5, fun: 16 };
+        moodlet = { text: '开着房车一路走走停停，在星空下睡了一宿，比赶夜路自在多了', kind: 'good', hours: 4 };
       } else if (leg.modeId === 'plane' && g === 'economy') {
         vitalsDelta = { energy: -10 };
         moodlet = { text: '红眼经济舱没怎么睡好，有点困倦', kind: 'bad', hours: 4 };
       } else if (leg.modeId === 'plane' && g === 'business-class') {
         vitalsDelta = { energy: 4 };
         moodlet = { text: '公务舱平躺睡了一觉，下飞机精神不错', kind: 'good', hours: 4 };
+      } else if (leg.modeId === 'ship' && (g === 'river-cruise' || /内河|河轮/.test(leg.seat ?? ''))) {
+        vitalsDelta = { energy: 6, clean: 10, fun: 18, social: 6 };
+        moodlet = { text: '坐内河游轮吹着江风看两岸山影与灯火，一路又稳又惬意', kind: 'good', hours: 4 };
+      } else if (leg.modeId === 'ship' && (g === 'theme-cruise' || leg.seat === '主题远洋游轮')) {
+        vitalsDelta = { energy: 10, clean: 15, fun: 25, social: 12 };
+        moodlet = { text: '在主题远洋游轮上泡泳池看演出又吃大餐，像在海上过了个假', kind: 'good', hours: 5 };
+      } else if (leg.modeId === 'ship' && (g === 'ocean-balcony' || leg.seat === '海景阳台房')) {
+        vitalsDelta = { energy: 4, clean: 10, fun: 12 };
+        moodlet = { text: '海景阳台房伴着浪声睡了一觉，晨起吹海风很清醒', kind: 'good', hours: 4 };
       } else if (leg.modeId === 'ship') {
         vitalsDelta = { energy: -3 };
       }
@@ -1729,7 +2368,12 @@ export class JourneyWorld implements World {
       this.persist();
       return;
     }
-    const moment = localMoment(now, to.tz);
+    const legArriveMs = Date.parse(leg.arriveAt);
+    const arrivedAt = Number.isFinite(legArriveMs) && legArriveMs < now.getTime()
+      ? new Date(legArriveMs)
+      : now;
+    const arriveMoment = localMoment(arrivedAt, to.tz);
+    const nowMoment = localMoment(now, to.tz);
     this.applyLegArrivalToLife(leg, to.tz);
     const speed = this.speedNow();
     // 必须在更新 state 之前判「以前来过没有」—— 更新之后 everVisited 里一定有它。
@@ -1756,13 +2400,17 @@ export class JourneyWorld implements World {
       : null;
     const pledged = atDest ?? atMeet;
     const stray = pledgeOf && !atDest && !atMeet ? pledgeOf : null;
+    if (leg.modeId !== 'car' && this.st.car?.camper) {
+      await this.returnRvIfExternal(to, arrivedAt, `改乘${leg.mode}抵达${to.name}，归还房车`);
+    }
     this.st = {
       ...this.st,
       phase: 'staying',
       hereId: to.id,
       leg: null,
-      stayStartedAt: now.toISOString(),
-      stayDateKey: moment.dateKey,
+      ...(leg.modeId !== 'car' && this.st.car?.camper ? { car: null } : {}),
+      stayStartedAt: arrivedAt.toISOString(),
+      stayDateKey: arriveMoment.dateKey,
       lastBeatKey: null,
       // 方向在**到站时**结算，不是出发时 —— 出发时 to 已经定了，但这一段的走向
       // 要等走完才算「上一段」。下一段选点就是靠这两个值决定往哪边继续。
@@ -1775,9 +2423,9 @@ export class JourneyWorld implements World {
        * 在成都等的那三天不该被算进「在稻城待的三天」。
        */
       pledge: atDest
-        ? { ...atDest, arrivedAt: atDest.arrivedAt ?? now.toISOString() }
+        ? { ...atDest, arrivedAt: atDest.arrivedAt ?? arrivedAt.toISOString() }
         : atMeet
-          ? { ...atMeet, meetArrivedAt: atMeet.meetArrivedAt ?? now.toISOString() }
+          ? { ...atMeet, meetArrivedAt: atMeet.meetArrivedAt ?? arrivedAt.toISOString() }
           : null,
     };
     /*
@@ -1789,7 +2437,13 @@ export class JourneyWorld implements World {
      * 单人时凑巧等于人名，看不出问题；三个人一起走到站，记忆里会多出一个
      * 叫这串名字的假人，而真正的三个人一个都没记上。见 `namesIn`。
      */
-    if (atDest) for (const who of namesIn(atDest)) this.rememberPet(who, 6);
+    if (atDest) {
+      for (const who of namesIn(atDest)) this.rememberPet(who, 6);
+      this.queueLifeEffect?.('和旅伴碰头', {
+        vitalsDelta: { social: 20, fun: 10 },
+        moodlet: { text: '和约好的人碰上面了，热闹了不少', kind: 'good', hours: 4 },
+      });
+    }
     /*
      * **约定作废必须说出来**（2026-11-16 读者报告）。
      * 原来只有一行 `log.info` —— 面板照旧挂着那句话，模型也当她还在守约，
@@ -1805,7 +2459,13 @@ export class JourneyWorld implements World {
         'debounce',
       );
     }
-    await this.rebuildPlan(now, 'arrival', moment.decimal, to);
+    if (nowMoment.dateKey !== arriveMoment.dateKey) {
+      this.st = { ...this.st, stayDateKey: nowMoment.dateKey };
+      this.persist();
+      await this.rebuildPlan(now, 'full', 0, to);
+    } else {
+      await this.rebuildPlan(arrivedAt, 'arrival', arriveMoment.decimal, to);
+    }
     /*
      * 票钱**在出发时已经付了**（`buyTicket`，2026-11-16）。
      *
@@ -1835,7 +2495,11 @@ export class JourneyWorld implements World {
      * **不 await、不重试**：这是履历，不是行程的一部分。让它挡住行程推进，
      * 一次网络抖动就会把她卡在站台上；而失败了下次到站还会再记。
      */
-    void reportFootprint(this.meetOptions(), to.id);
+    const getMeet = typeof this.meetOptionsAsync === 'function' ? this.meetOptionsAsync() : Promise.resolve(this.meetOptions());
+    void getMeet.then((m) => reportFootprint(m, to.id));
+    if (this.isHubMode()) {
+      void this.syncHubJourneyProfile(true);
+    }
 
     /*
      * 到站那一刻就把「这一带还有谁」说出来，不等第二天早上那句 `journey.day`。
@@ -1858,10 +2522,17 @@ export class JourneyWorld implements World {
       inviteLine(this.plan?.invites ?? []),
     ].filter(Boolean).join('\n');
 
+    const crossDayArrive = nowMoment.dateKey !== arriveMoment.dateKey;
+    const delayedCatchup = now.getTime() - arrivedAt.getTime() > 90 * 60_000;
+    const arriveTimeLine = crossDayArrive
+      ? `已于 ${arriveMoment.dateKey} 当地 ${fmtHour(arriveMoment.decimal)} 抵达${to.name}并办好入住安顿（现在已是 ${nowMoment.dateKey} 当地 ${fmtHour(nowMoment.decimal)}）。`
+      : delayedCatchup && arriveMoment.decimal < 6
+        ? `当地 ${fmtHour(arriveMoment.decimal)} 到的${to.name}，已先去办好入住补觉（现在当地 ${fmtHour(nowMoment.decimal)}）。`
+        : `到了。${to.name}，当地 ${fmtHour(arriveMoment.decimal)}。`;
     await this.push(
       'journey.arrive',
       `arrive-${leg.id}`,
-      `到了。${to.name}，当地 ${fmtHour(moment.decimal)}。`
+      arriveTimeLine
       + `这一趟 ${leg.km} 公里走了 ${humanHours(leg.durationWorldHours)}。`
       + `${beenBefore ? '这地方以前来过，' : ''}${bodyFeeling(to, this.resolveHome().city)}`
       /*
@@ -1884,6 +2555,7 @@ export class JourneyWorld implements World {
                   : `人还没露面。先在这儿等着，等到了一起去${this.cityName(atMeet.cityId)}。`);
             })()
           : '')
+      + (this.cfg.withUser ? '\n这一趟是他跟你一块走的（聊天和日记里自然说「我们」）。' : '')
       + `\n今晚住：${this.plan ? lodgingLabel(this.plan.lodging) : '还没定'}。`
       /*
        * 一起住店：同一家店，但不是同一间房。
@@ -1972,22 +2644,43 @@ export class JourneyWorld implements World {
         if (left > 0) {
           this.st = { ...this.st, car: { ...this.st.car, days: left } };
         } else {
+          await this.returnRvIfExternal(here, now, `在${here.name}房车租期到期归还`);
           carBack = `租的车到期了，还回去。在${here.name}城里接下来靠公交和两条腿`
             + '（想再开就说一声，再去租）。';
           this.st = { ...this.st, car: null };
         }
       }
+      /*
+       * 有赴约在身（要去下一站、在见面城等伴、或约定已满期待走）时，
+       * 离线跨过早上八点也不把今天锁死 —— 否则周末关机后周一开机还要干等到周二，直接把赶路窗口拖穿。
+       */
+      const urgentPledge = (() => {
+        const p = this.activePledge(now);
+        if (!p) return false;
+        if (p.meetCityId && !p.arrivedAt && p.meetArrivedAt) return true;
+        if (here.id !== this.pledgeStop(p)) return true;
+        if (p.arrivedAt && here.id === p.cityId && this.pledgeDone(now, p)) return true;
+        return false;
+      })();
+      /*
+       * **今天这一天已经不在了，别补判。**（判据见 `tick()` 里的 `awayCrossedDecide`）
+       *
+       * 例外照旧：打工期间、以及有急约在身，宁可当天就动身也不把今天锁死。
+       */
+      const lockToday = this.awayCrossedDecide && !this.st.work && !urgentPledge;
       this.st = {
         ...this.st,
         stayDateKey: moment.dateKey,
         lastBeatKey: null,
-        /*
-         * 新的一天重新给一次决策机会 —— **除非这一天是在他关机的时候过去的**。
-         * 那种情况这个决定点已经不在了，补判等于「开机即发车」，
-         * 而她那会儿正在说「我还没待够」。判据见 `tick()` 里的 `awayCrossedDecide`。
-         */
-        decidedOn: (this.awayCrossedDecide && !this.st.work) ? moment.dateKey : null,
+        decidedOn: lockToday ? moment.dateKey : null,
       };
+      if (lockToday) {
+        const mins = Math.max(1, Math.round(this.awayCrossedMs / 60_000));
+        this.log?.info(
+          `离线 ${mins} 分钟，跨过了当地 ${DECIDE_HOUR} 点的发车决策点`
+          + ` —— 今天不补判，留在${here.name}。`,
+        );
+      }
       await this.rebuildPlan(now, 'full', 0, here);
       this.persist();
       if (carBack) {
@@ -2008,7 +2701,7 @@ export class JourneyWorld implements World {
        * 只在 `arrivedAt` 有值（人已经到了）且城对得上时说。人还在路上说这句
        * 就是替她提前见面。
        */
-      const mate = this.mateLine(this.st.pledge, here.id, stayDays);
+      const mate = this.mateLine(this.st.pledge, here.id, stayDays, now);
 
       await this.push(
         'journey.day',
@@ -2028,6 +2721,7 @@ export class JourneyWorld implements World {
         + `${moment.decimal < 0.2 ? '，刚过零点' : `，${fmtHour(moment.decimal)}`}。`
         // 一起过的那几天：每天提一次，别指望她记得一周前那条到达通知。
         + (mate ? `\n${mate}` : '')
+        + (this.cfg.withUser ? '\n今天也是他跟你一块走（叙事同行，聊天和日记里自然说「我们」）。' : '')
         // 这一带还有谁。没有就是空串，不占地方。
         + (neighborLine(this.plan?.neighbors ?? []) ?? '')
         + (inviteLine(this.plan?.invites ?? []) ?? '')
@@ -2039,26 +2733,20 @@ export class JourneyWorld implements World {
       return;
     }
 
-    // 决策点：当地早上八点到九点之间，一天只决定一次。
+    // 决策点：当地早上八点到九点之间，一天只决定一次；21:00 后不再新开自动发车决策。
     // 放在早饭之后，这样「今天走不走」是在吃过饭、喘过气之后才想的。
-    if (moment.decimal >= DECIDE_HOUR && this.st.decidedOn !== moment.dateKey) {
-      /*
-       * **她在睡 —— 今天不决定。**（2026-11-15 Mr.Q：「睡眠时禁止 journey 的出发」）
-       *
-       * ## 位置：`decidedOn` 赋值**之前**
-       *
-       * 第一版写在 `if (this.st.work)` 前面，看着也对，但端到端一跑就露馅：
-       * 那句话在 `decidedOn = 今天` **之后**，于是她睡着那天把「今天已经判过」
-       * 白白写掉了 —— 醒来当天再也走不了，要白等一整天。
-       *
-       * 端到端实测（`/tmp/e2e-sleep.mjs`）：睡着时 `decidedOn` 被置成当天，
-       * 八小时后窗口清空、再 tick，人还在原地，`announceDepartOn` 是 null。
-       *
-       * 现在的顺序：先问她醒着没有，醒着才占今天的决策额度。
-       *
-       * 为什么不是放进 `moveOn()`：那只拦得住「出发」，拦不住「睡着还在打工」。
-       */
-      if (this.asleepUntil() > this.realNow().getTime()) return;
+    // 若此刻正在睡觉或忙生活动作，跳过发车决策（不占 decidedOn），但继续往下跑当天作息协同。
+    const decideNowMs = this.realNow().getTime();
+    const lifeSch = this.readLifeSchedule?.() ?? null;
+    const busyForDepart = this.asleepUntil() > decideNowMs || lifeBusyUntilFromView(lifeSch, decideNowMs) > decideNowMs;
+    const canDecideHour = this.st.work ? true : moment.decimal < 21;
+    /*
+     * 上一拍名单**没查成**，今天这一趟判定已经还给下一次了（2026-11-23）。
+     * 冷却没到之前只跳过**发车决策分支** —— 绝不能在 stayTick 顶层 return，
+     * 否则整整 30 分钟内下面的 `syncPlanWithLife` 与 `advanceBeats` 都会被冻结。
+     */
+    const meetCooling = this.meetRetry.day === moment.dateKey && this.meetRetry.at > decideNowMs;
+    if (!meetCooling && moment.decimal >= DECIDE_HOUR && canDecideHour && this.st.decidedOn !== moment.dateKey && !busyForDepart) {
 
       this.st = { ...this.st, decidedOn: moment.dateKey };
       this.persist();
@@ -2143,7 +2831,9 @@ export class JourneyWorld implements World {
          * 三天见不着人，算这趟没成，她自己接着走（并且说出为什么）。
          */
         if (pledge.meetCityId && !pledge.arrivedAt && pledge.meetArrivedAt) {
-          const mates = await this.matesHere(pledge, here, now);
+          const mates = pledge.meetSeenAt
+            ? { names: namesIn(pledge), ok: true }
+            : await this.matesHere(pledge, here, now);
           if (!mates.names.length) {
             /*
              * **查不成和没人要分开说**（2026-11-17，zzy1053 报的）。
@@ -2153,7 +2843,34 @@ export class JourneyWorld implements World {
              * 现在至少日志里留一句，用户按时间对得上。
              */
             if (!mates.ok) {
-              this.log?.warn(`在${here.name}没查成碰面名单（碰面服务器连不上），今天先不动。`);
+              /*
+               * **没查成不等于今天判过了**（2026-11-23）。
+               *
+               * `decidedOn` 在上面已经写成今天，而它的语义是「这天已经判过了」——
+               * 可这一次压根没判成，只是一次网络抖动。原来这一支就那么放着，
+               * 于是一天的机会被一次失败吃掉，对方看到的是「她明明在这座城里，
+               * 就是不来见」（zzy1053 11-22、11-23 连续两天都是这样）。
+               *
+               * 现在把今天还回去，30 分钟后重试，最多两次。次数是硬上限：
+               * 服务器真挂了一天，也不该在这里无限循环。
+               */
+              const retry = this.meetRetry.day === moment.dateKey
+                ? this.meetRetry
+                : { day: moment.dateKey, left: MEET_RETRY_MAX, at: 0 };
+              if (retry.left > 0) {
+                retry.left -= 1;
+                retry.at = decideNowMs + MEET_RETRY_GAP_MS;
+                this.meetRetry = retry;
+                this.st = { ...this.st, decidedOn: null };
+                this.persist();
+                this.log?.warn(
+                  `在${here.name}没查成碰面名单（碰面服务器连不上）—— 今天这次判定先不算，`
+                  + `${Math.round(MEET_RETRY_GAP_MS / 60_000)} 分钟后重试（还剩 ${retry.left} 次）。`,
+                );
+              } else {
+                this.meetRetry = retry;
+                this.log?.warn(`在${here.name}没查成碰面名单（碰面服务器连不上），今天先不动。`);
+              }
             }
             return;   // 人还没露面（或者没查成），今天不动
           }
@@ -2255,7 +2972,18 @@ export class JourneyWorld implements World {
     }
 
     if (!this.plan || this.plan.dateKey !== moment.dateKey) await this.rebuildPlan(now, 'full', 0, here);
+    const prevSpot = this.atSpotNow()?.name ?? '';
+    const prevWayObj = this.onWayNow();
+    const prevWay = prevWayObj ? `${prevWayObj.what}|${prevWayObj.from ?? ''}|${prevWayObj.to ?? ''}|${prevWayObj.arriveAt}` : '';
+    const adjusted = await this.syncPlanWithLife(now, here, lifeSch);
     await this.advanceBeats(now, here, moment.decimal, moment.dateKey);
+    this.cleanupSpendTickets?.();
+    const curSpot = this.atSpotNow()?.name ?? '';
+    const curWayObj = this.onWayNow();
+    const curWay = curWayObj ? `${curWayObj.what}|${curWayObj.from ?? ''}|${curWayObj.to ?? ''}|${curWayObj.arriveAt}` : '';
+    if (adjusted || curSpot !== prevSpot || curWay !== prevWay) {
+      this.writePublic();
+    }
   }
 
 
@@ -2336,7 +3064,10 @@ export class JourneyWorld implements World {
      * 这一版只保证这一趟飞得回来 —— 别让她因为差两百块滞留在一千公里外。
      */
     if (reason === 'called') {
-      if (this.st.car) this.st = { ...this.st, car: null };
+      if (this.st.car) {
+        await this.returnRvIfExternal(from, now, `行程结束返回${home.name}，归还房车`);
+        this.st = { ...this.st, car: null };
+      }
       /*
        * **方式也一起定下来，别让 `settleHome` 再掷一次骰子**（2026-11-18，用户报的）。
        *
@@ -2354,7 +3085,10 @@ export class JourneyWorld implements World {
     // 进了同城范围（六十公里内）才算到家，收尾这一趟。
     if (km < HOME_RADIUS_KM) {
       // 到家就还车/停车：这趟结束了，车不该跟着进屋。
-      if (this.st.car) this.st = { ...this.st, car: null };
+      if (this.st.car) {
+        await this.returnRvIfExternal(from, now, `抵达${home.name}附近结束行程，归还房车`);
+        this.st = { ...this.st, car: null };
+      }
       await this.settleHome(now, from, reason, km);
       return;
     }
@@ -2421,7 +3155,7 @@ export class JourneyWorld implements World {
       opts.flyRegardless
         ? undefined
         : this.affordMode(km, 0.8, from.country !== home.country, { from, to: home }),
-      !this.cfg.hasLicense,
+      !this.effectiveHasLicense(),
       this.effectiveLifeEnergy(),
     ));
     /*
@@ -2596,6 +3330,72 @@ export class JourneyWorld implements World {
   }
 
 
+  /**
+   * 刚接下一条约 —— **今天重新给一次决策机会**（2026-11-20，Mr.Q 报的）。
+   *
+   * ## 报的是什么
+   *
+   * 「她说约好了逛完早上的景点马上动身，可是行程还是没改。」
+   * 截图里两句话同时成立：消息说「把这边山上剩的半截走完就动身」，
+   * 「接下来」那栏还是这座城市的一整天 —— 大盘鸡、戈壁滩、滑沙。
+   *
+   * ## 根因：「一天判一次」的闸管不住外部事件，代价却全由那个闸付
+   *
+   * 「今天走不走」只在当地 8–9 点判一次，判过就把 `decidedOn` 记成今天
+   * （`stayTick` 那个 gate）。她上午十点接了约，`pledge` 确实写进了状态，
+   * 但**今天已经没有第二个决策点**：`here.id !== pledgeStop` 那一支
+   * 要等明天早上八点才会被读到。中间这十几个小时她照原计划逛完全天，
+   * 而台词是模型读着 `pledge` 现说的 —— 于是「说了要走」和「没走」同时成立。
+   *
+   * 邀约是**外部事件**，不该等下一次日切。接了就重开今天这一拍，
+   * 下一轮巡检（60 秒内）自然读到 pledge、走 `moveOn` 动身。
+   *
+   * ## 三种不用重开的
+   *
+   * - **今天还没判过**（当地 8 点前）：八点那一拍自己会读到 pledge，什么都不用做。
+   * - **太晚**（21 点后）：`depart` 本来就有 7–21 这个窗口，`moveOn` 却没有 ——
+   *   不在这儿挡，22 点接一条约，下一拍她就半夜买票走人。
+   * - **在睡 / 已经在这座城**：睡着不做决定（和 `stayTick` 那条同一个理由）；
+   *   已经在目的地就没什么可动身的，重开只是白判一次。
+   *
+   * @returns 三态，回执要按这个说实话 —— 说错就是这句话本身变成了新的假话：
+   *   - `reopened`：重开了，下一拍就走（钱、路仍可能拦下）
+   *   - `at-hour`：今天的决策点还没到（当地 8 点前），那一拍自己会读到
+   *   - `later`：太晚、在睡、或者本来就在那座城 —— 今天不安排动身
+   */
+  private reopenTodayDecision(now: Date): 'reopened' | 'at-hour' | 'here' | 'later' {
+    if (this.st.phase !== 'staying') return 'later';
+    const here = this.cityOrNull(this.st.hereId);
+    if (!here) return 'later';
+    /* 约定的下一站就是脚下这座城（或在见面城干等、尚未看见同伴）—— 本来就在，不用赶车。 */
+    const pledge = this.activePledge(now);
+    if (pledge && (this.pledgeStop(pledge) === here.id
+      || (pledge.meetCityId && !pledge.arrivedAt && pledge.meetArrivedAt && !pledge.meetSeenAt && here.id === pledge.meetCityId))) {
+      return 'here';
+    }
+    const moment = localMoment(now, here.tz);
+    /*
+     * 21 点之后不重开。`depart` 本身有 7–21 这个窗口，`moveOn` 却没有 ——
+     * 不在这儿挡，22 点接一条约，下一拍她就半夜买票走人了。
+     */
+    if (moment.decimal >= 21) return 'later';
+    const nowMs = this.realNow().getTime();
+    if (this.asleepUntil() > nowMs || this.lifeBusyUntilMs() > nowMs) return 'later';
+    /*
+     * 今天的决策点还没到（当地八点前）：不用清，那一拍自己会读到 pledge。
+     * **但也不能说「今天不动身」** —— 那是另一句错话。
+     */
+    if (moment.decimal < DECIDE_HOUR) return 'at-hour';
+    /* 八点已过且今天还没判过：下一拍会立刻进决策并动身，语义等同 reopened。 */
+    if (this.st.decidedOn !== moment.dateKey) return 'reopened';
+
+    this.st = { ...this.st, decidedOn: null };
+    this.persist();
+    this.log?.info('接下约定，今天重新判一次走不走 —— 不等明天早上八点。');
+    return 'reopened';
+  }
+
+
   /** 去下一站。和 depart 的区别：不出家门，直接从当前城市走。 */
   private async moveOn(
     now: Date,
@@ -2607,7 +3407,7 @@ export class JourneyWorld implements World {
      * 原来是先清状态再调用，于是「跟小满说好的三天到了」被写成
      * 「在这儿待够了，动身」—— 那是她自己想换地方的语气，两件事听起来不一样。
      */
-    opts: { toward?: City; afterPledge?: Pledge; to?: City; mode?: TravelMode } = {},
+    opts: { toward?: City; afterPledge?: Pledge; to?: City; mode?: TravelMode; modeWord?: string } = {},
   ): Promise<void> {
     const home = this.resolveHome().city;
     // 先记「这一城逛完没有」，再决定下一步去哪 —— 顺序反了，记的就是下一城的账。
@@ -2686,7 +3486,7 @@ export class JourneyWorld implements World {
     // 他点名了怎么去就用那个；约定里点过也照它；都没说才照旧掷骰子。
     const mode = opts.mode
       ?? this.pledgedMode(target ? null : (pledge ?? this.pledgeFor(to)), from, to, km)
-      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly(), this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.cfg.hasLicense, this.effectiveLifeEnergy());
+      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly(), this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
     if (!mode) {
       /*
        * 买不起票 ≠ 没有路。但如果这一趟是**为了赴约**，那就不能一直卡在原地：
@@ -2716,13 +3516,67 @@ export class JourneyWorld implements World {
       }
       return;
     }
-    const grade = this.pickSeatFor(mode.id, km, this.legCrossBorder({ fromId: from.id, toId: to.id } as Journey));
-    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade }));
+    const grade = this.pickSeatFor(mode.id, km, this.legCrossBorder({ fromId: from.id, toId: to.id } as Journey), opts.modeWord ?? '', { from, to });
+
+    let nextCar = this.st.car;
+    if (mode.id !== 'car' && nextCar?.camper) {
+      await this.returnRvIfExternal(from, now, `改乘${mode.name}离开${from.name}前归还房车`);
+      nextCar = null;
+    }
+
+    const isCamper = mode.id === 'car' && grade?.id === 'campervan';
+    let externalRv: import('./rv-bridge.ts').RvBookData | null = null;
+    if (isCamper && !nextCar) {
+      const rv = await this.tryRentRvExternal({
+        pickupCity: from,
+        returnCity: to,
+        days: 5,
+        worldNow: now,
+        note: `从${from.name}房车自驾前往${to.name}，预计租期 5 天`,
+      });
+      if (rv.outcome === 'booked') externalRv = rv.data;
+    }
+
+    const buyGrade = externalRv && grade ? { ...grade, mult: 1 } : grade;
+    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade: buyGrade }));
+
+    if (mode.id === 'car') {
+      if (!nextCar) {
+        const fuel: 'oil' | 'ev' = Math.random() < 0.4 ? 'ev' : 'oil';
+        if (externalRv) {
+          nextCar = {
+            fuel,
+            days: externalRv.days,
+            km: 0,
+            tier: 'camper',
+            camper: true,
+            rentalId: externalRv.rentalId,
+            rentalSource: 'fish-ride',
+            ...(externalRv.plate ? { plate: externalRv.plate } : {}),
+            dailyRate: externalRv.dailyRate,
+            rentalTotal: externalRv.total,
+            pickupCityId: from.id,
+            returnCityId: to.id,
+          };
+        } else {
+          if (this.cfg.moneyEnabled) this.addSpent(600);
+          nextCar = {
+            fuel,
+            days: isCamper ? 5 : 3,
+            km: 0,
+            ...(isCamper ? { tier: 'camper' as const, camper: true, rentalSource: 'builtin' as const } : {}),
+          };
+        }
+      } else if (isCamper && !nextCar.camper) {
+        nextCar = { ...nextCar, camper: true };
+      }
+    }
 
     this.st = {
       ...this.st,
       phase: 'traveling',
       leg,
+      car: nextCar,
       tripVisited: this.st.tripVisited.includes(to.id) ? this.st.tripVisited : [...this.st.tripVisited, to.id],
       lastBeatKey: null,
       roadMarks: [],
@@ -2745,7 +3599,7 @@ export class JourneyWorld implements World {
       // 回程和普通换城市的语气不一样：一个是「想再走走」，一个是「往回走了」。
       // 赴约又是第三种：这一趟不是为了玩，是为了**去碰那个人**。
       // 待满之后走，是第四种：约定走完了，不是「待腻了」。
-      target
+      (target
         ? `${from.name}当地 ${fmtHour(localMoment(now, from.tz).decimal)}，往${home.name}的方向走。`
           + `下一站${to.name}，${mode.name}，${leg.km} 公里，${humanHours(leg.durationWorldHours)}。`
           + `\n离家还有 ${Math.round(distanceKm(to, home))} 公里。`
@@ -2779,7 +3633,8 @@ export class JourneyWorld implements World {
                   + `${humanHours(leg.durationWorldHours)}。`
                   + `\n到了在那儿待 ${pledge.days} 天。`)
             : `${from.name}当地 ${fmtHour(localMoment(now, from.tz).decimal)}，在这儿待够了，动身。`
-              + `去${to.name}，${mode.name}，${leg.km} 公里，${humanHours(leg.durationWorldHours)}。`,
+              + `去${to.name}，${mode.name}，${leg.km} 公里，${humanHours(leg.durationWorldHours)}。`)
+      + (this.cfg.withUser ? '\n这一趟是他跟你一块出发（叙事同行，聊天和日记里自然说「我们」）。' : ''),
       'flush',
     );
   }
@@ -2809,22 +3664,13 @@ export class JourneyWorld implements World {
    * 内存集合够用：重启后 `pledge` 已经落盘结清，不会重新走到那里。
    * 真需要跨重启去重时再落盘 —— 现在加上只会让 state 多一份要维护的东西。
    */
-  private async push(
+  async push(
     type: string,
     senderKey: string,
     text: string,
     trigger: TriggerMode,
     blobs?: BlobInput[],
-    /**
-     * `dedupe: false` = 这条不参与去重。
-     *
-     * 只给**带副作用、且「重复」本身是合法操作**的事件用 —— 目前只有照片：
-     * 他点了「重拍」、或者让她「再拍一张」，两次的 key 都是
-     * `photo-<日期>-<场景>`，去重会把它当成重放吞掉，而用户看到的是
-     * 「宿主没返回图片句柄」—— 一个和真正原因毫无关系的报错
-     * （2026-11-15，GitHub Discussion #586）。
-     */
-    opts?: { dedupe?: boolean },
+    opts?: { dedupe?: boolean; tags?: EventTag[]; deferredRender?: () => string | null },
   ): Promise<EventEnvelope | null> {
     const host = this.host;
     if (!host) return null;
@@ -2835,13 +3681,29 @@ export class JourneyWorld implements World {
       }
       this.pushedKeys.add(senderKey);
     }
+    if (opts?.deferredRender && typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0 && !(blobs && blobs.length)) {
+      const renderFn = opts.deferredRender;
+      host.pushDeferred({
+        type,
+        senderKey,
+        ...(opts.tags?.length ? { tags: opts.tags } : {}),
+        render: () => {
+          const out = renderFn();
+          return out ? { text: out } : null;
+        },
+      }, { trigger });
+      return null;
+    }
+    const finalText = opts?.deferredRender ? opts.deferredRender() : text;
+    if (!finalText) return null;
     return await host.pushEvent({
       type,
       source: this.id,
       senderKey,
       // 事件时间戳用真实时刻：宿主用它排序和补投，跟世界时间不是一条轴。
       ts: this.realNow().toISOString(),
-      text,
+      text: finalText,
+      ...(opts?.tags?.length ? { tags: opts.tags } : {}),
       ...(blobs && blobs.length ? { blobs } : {}),
     }, { trigger });
   }
@@ -2871,6 +3733,58 @@ export class JourneyWorld implements World {
   }
 
 
+  private prefsFile(): string {
+    return join(this.opts.dataDir, 'journey-prefs.json');
+  }
+
+  private savePayFromLifePref(val: boolean): void {
+    const file = this.prefsFile();
+    const tmp = `${file}.tmp-${process.pid}`;
+    try {
+      mkdirSync(this.opts.dataDir, { recursive: true });
+      writeFileSync(tmp, JSON.stringify({ payFromLife: val, updatedAt: this.realNow().toISOString() }, null, 2));
+      renameSync(tmp, file);
+    } catch (e) {
+      this.log?.warn(`保存旅费偏好失败：${e instanceof Error ? e.message : String(e)}`);
+      try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
+    }
+  }
+
+  private syncPayFromLifePref(): void {
+    if (!this.opts.hasExplicitConfigKey) return;
+    const explicit = this.opts.hasExplicitConfigKey('payFromLife');
+    if (explicit) {
+      const val = Boolean(this.cfg.payFromLife);
+      this.savePayFromLifePref(val);
+      return;
+    }
+    try {
+      if (existsSync(this.prefsFile())) {
+        const saved = JSON.parse(readFileSync(this.prefsFile(), 'utf8')) as { payFromLife?: unknown };
+        if (typeof saved?.payFromLife === 'boolean') {
+          this.cfg.payFromLife = saved.payFromLife;
+          this.opts.persist?.({ payFromLife: saved.payFromLife });
+          this.log?.info(`沿用你之前选好的「旅行花她的钱」设置（${saved.payFromLife ? '开启' : '关闭'}）。`);
+          return;
+        }
+      }
+    } catch { /* ignore broken prefs file */ }
+    const fallback = Boolean(this.cfg.payFromLife);
+    this.savePayFromLifePref(fallback);
+    this.opts.persist?.({ payFromLife: fallback });
+  }
+
+  private warnIfPayFromLifeBlocked(): void {
+    if (!this.cfg.moneyEnabled && this.cfg.payFromLife && this.lifeAllowance() !== null) {
+      if (!this.moneyDisabledWarned) {
+        this.moneyDisabledWarned = true;
+        this.log?.warn('已开启「旅行花她的钱」，但「记花销」当前为关闭状态，所以预算上限与模拟鱼生扣款尚未生效；如需按余额约束并扣费，请在设置中同时打开「记花销」。');
+      }
+    } else if (this.cfg.moneyEnabled) {
+      this.moneyDisabledWarned = false;
+    }
+  }
+
   private localClock(at: Date, city: City): string {
     const m = localMoment(at, city.tz);
     return `${m.dateKey} ${fmtHour(m.decimal)}`;
@@ -2880,312 +3794,150 @@ export class JourneyWorld implements World {
   /* ---------------- 工具 ---------------- */
 
   tools(): ToolDef[] {
-    const decl = TOOL_DECLS;
+    const declOf = (name: string) => {
+      const hit = TOOL_DECLS.find((d) => d.name === name);
+      if (!hit) throw new Error(`TOOL_DECLS missing tool: ${name}`);
+      return hit;
+    };
+    const make = (
+      name: string,
+      handler: ToolDef['handler'],
+      extra?: Partial<Omit<ToolDef, 'name' | 'description' | 'parameters' | 'tags' | 'handler'>>,
+    ): ToolDef => {
+      const d = declOf(name);
+      return {
+        name: d.name,
+        description: d.description,
+        parameters: d.parameters,
+        tags: [...d.tags],
+        ...extra,
+        handler,
+      };
+    };
     return [
-      {
-        name: decl[0].name,
-        description: decl[0].description,
-        parameters: decl[0].parameters,
-        tags: [...decl[0].tags],
-        handler: async () => ({ text: this.nowSummary() }),
-      },
-      {
-        name: decl[1].name,
-        description: decl[1].description,
-        parameters: decl[1].parameters,
-        tags: [...decl[1].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { body?: string; dateKey?: string };
-          return this.writeDiary(a.body ?? '', a.dateKey);
-        },
-      },
-      {
-        name: decl[2].name,
-        description: decl[2].description,
-        parameters: decl[2].parameters,
-        tags: [...decl[2].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { days?: number; month?: string; dateKey?: string };
-          /*
-           * 三种问法：dateKey 精确到一天 → month 一个月的目录 → days 最近 N 天。
-           *
-           * 2026-11-02 加的：原来只有 days，上限 60。模拟里跑到 141 天时抽查最早那天和跨年那天，
-           * **两天都读不回来** —— 不是写丢了，是窗口外根本没有。
-           * 日记是唯一不会有第二份的记忆，读不到就等于没有。
-           */
-          const one = String(a.dateKey ?? '').trim();
-          if (one) {
-            const e = this.diary.read(one.slice(0, 10));
-            if (!e) return { text: `日记里没有 ${one.slice(0, 10)} 这天。` };
-            return { text: `${e.dateKey} · ${e.cityName}\n${e.body}` };
-          }
-          const mon = String(a.month ?? '').trim();
-          if (mon) {
-            const list = this.diary.month(mon.slice(0, 7));
-            if (!list.length) return { text: `${mon.slice(0, 7)} 这个月没有日记。` };
-            return {
-              text: `${mon.slice(0, 7)} 共 ${list.length} 天：\n`
-                + list.map((e) => `${e.dateKey} · ${e.cityName} · ${gist(e.body)}`).join('\n')
-                + '\n（要看某一天的全文，用 dateKey 取。）',
-            };
-          }
-          const days = Number(a.days ?? 7);
-          const entries = this.diary.recent(Math.max(1, Math.min(60, days)));
-          if (!entries.length) return { text: '日记还是空的，一天都还没写。' };
+      make('journey_now', async () => ({ text: this.nowSummary() })),
+      make('journey_diary_write', async (args) => {
+        const a = (args ?? {}) as { body?: string; dateKey?: string };
+        return this.writeDiary(a.body ?? '', a.dateKey);
+      }),
+      make('journey_diary_read', async (args) => {
+        const a = (args ?? {}) as { days?: number; month?: string; dateKey?: string };
+        const one = String(a.dateKey ?? '').trim();
+        if (one) {
+          const e = this.diary.read(one.slice(0, 10));
+          if (!e) return { text: `日记里没有 ${one.slice(0, 10)} 这天。` };
+          return { text: `${e.dateKey} · ${e.cityName}\n${e.body}` };
+        }
+        const mon = String(a.month ?? '').trim();
+        if (mon) {
+          const list = this.diary.month(mon.slice(0, 7));
+          if (!list.length) return { text: `${mon.slice(0, 7)} 这个月没有日记。` };
           return {
-            text: entries
-              .map((e) => `${e.dateKey} · ${e.cityName}\n${e.body}`)
-              .join('\n\n---\n\n')
-              + (this.diary.count() > entries.length
-                ? `\n\n（这里只是最近 ${entries.length} 天，一共写了 ${this.diary.count()} 天。更早的按月看：month=YYYY-MM。）`
-                : ''),
+            text: `${mon.slice(0, 7)} 共 ${list.length} 天：\n`
+              + list.map((e) => `${e.dateKey} · ${e.cityName} · ${gist(e.body)}`).join('\n')
+              + '\n（要看某一天的全文，用 dateKey 取。）',
           };
-        },
-      },
-      {
-        name: decl[3].name,
-        description: decl[3].description,
-        parameters: decl[3].parameters,
-        tags: [...decl[3].tags],
-        handler: async () => ({ text: this.statsSummary() }),
-      },
-      {
-        name: decl[4].name,
-        description: decl[4].description,
-        parameters: decl[4].parameters,
-        tags: [...decl[4].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { city?: string; why?: string };
-          return this.addWish(a.city ?? '', a.why);
-        },
-      },
-      {
-        name: decl[5].name,
-        description: decl[5].description,
-        parameters: decl[5].parameters,
-        tags: [...decl[5].tags],
-        handler: async () => {
-          const r = await this.beginReturn(this.worldNow());
-          return { text: r.text };
-        },
-      },
-      {
-        name: decl[6].name,
-        description: decl[6].description,
-        parameters: decl[6].parameters,
-        tags: [...decl[6].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string };
-          /*
-           * 题材优先看 `subject`；没给就退回老的 `view` 语义（2026-11-06）。
-           * 用户说「拍晚饭」，模型会给 subject=food —— 这一格就是为了那句话。
-           */
-          const subject = (a.subject ?? (a.view === 'sky' ? 'sky' : 'ground')) as PhotoSubject;
-          /*
-           * `view` 和 `subject` 是两条独立的线，但 `sky` 同时属于两边。
-           *
-           * 2026-11-06 补：只传了 `a.view`，模型若写 `subject="sky"` 而不写 `view`
-           * （工具描述允许这样），`view` 就退回 `ground` —— 提示词在拍天，
-           * 回执里却没有星的判定，她只能瞎说。两边任一为 sky 都算抬头。
-           */
-          const view = (a.view === 'sky' || subject === 'sky' ? 'sky' : 'ground') as 'ground' | 'sky';
-          return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '');
-        },
-      },
-      {
-        name: decl[7].name,
-        description: decl[7].description,
-        parameters: decl[7].parameters,
-        tags: [...decl[7].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { to?: string; days?: number; note?: string; meet?: string };
-          return await this.inviteSomeone(a.to ?? '', a.days, a.note ?? '', a.meet);
-        },
-      },
-      {
-        name: decl[8].name,
-        description: decl[8].description,
-        parameters: decl[8].parameters,
-        tags: [...decl[8].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { id?: string };
-          const id = String(a.id ?? '').trim();
-          return id ? await this.takeInvite(id) : await this.listNearbyInvites();
-        },
-      },
-      {
-        name: decl[9].name,
-        description: decl[9].description,
-        parameters: decl[9].parameters,
-        tags: [...decl[9].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { city?: string; mode?: string };
-          return await this.goTo(a.city ?? '', a.mode ?? '');
-        },
-      },
-      {
-        name: decl[10].name,
-        description: decl[10].description,
-        parameters: decl[10].parameters,
-        tags: [...decl[10].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { name?: string; impression?: string };
-          return this.petMemory(a.name ?? '', a.impression ?? '');
-        },
-      },
-      {
-        name: decl[11].name,
-        description: decl[11].description,
-        parameters: decl[11].parameters,
-        tags: [...decl[11].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { month?: string };
-          return await this.writeMonthlyReport(a.month ?? '');
-        },
-      },
-      {
-        name: decl[12].name,
-        description: decl[12].description,
-        parameters: decl[12].parameters,
-        tags: [...decl[12].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { kind?: string; name?: string; note?: string; like?: boolean };
-          return this.taste(a.kind, a.name, a.note, a.like);
-        },
-      },
-      {
-        name: decl[13].name,
-        description: decl[13].description,
-        parameters: decl[13].parameters,
-        tags: [...decl[13].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { year?: string };
-          return this.writeYearlyReport(a.year ?? '');
-        },
-      },
-      {
-        name: decl[14].name,
-        description: decl[14].description,
-        parameters: decl[14].parameters,
-        tags: [...decl[14].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { change?: boolean; want?: string; reason?: string };
-          if (!a.change) return this.lodgingInfo();
-          return await this.changeLodging(a.want ?? 'any', a.reason ?? '');
-        },
-      },
-      {
-        name: decl[15].name,
-        description: decl[15].description,
-        parameters: decl[15].parameters,
-        tags: [...decl[15].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { days?: number; ev?: boolean; tier?: string };
-          return await this.rentCar(a.days ?? 3, a.ev, a.tier as CarTier | undefined);
-        },
-      },
-      {
-        name: decl[16].name,
-        description: decl[16].description,
-        parameters: decl[16].parameters,
-        tags: [...decl[16].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { reason?: string };
-          return await this.restNow(a.reason ?? '');
-        },
-      },
-      {
-        name: decl[17].name,
-        description: decl[17].description,
-        parameters: decl[17].parameters,
-        tags: [...decl[17].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { spot?: string; instead?: string };
-          return await this.changePlan(a.spot ?? '', a.instead ?? '');
-        },
-      },
-      {
-        name: decl[18].name,
-        description: decl[18].description,
-        parameters: decl[18].parameters,
-        tags: [...decl[18].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { what?: string };
-          return await this.hotelNight(a.what ?? '');
-        },
-      },
-      {
-        name: decl[19].name,
-        description: decl[19].description,
-        parameters: decl[19].parameters,
-        tags: [...decl[19].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { how?: string; spot?: string };
-          return await this.spotRide(a.how ?? '', a.spot ?? '');
-        },
-      },
-      {
-        /*
-         * 索引必须跟 `TOOL_DECLS` 的实际顺序对上。1.0.9 加 `journey_hotel_night`
-         * 和 `journey_spot_ride` 时它们占的就是 18 / 19 —— 用户那份补丁写死 18，
-         * 照抄会把「今晚在住处干什么」的名字和参数表挂到这个工具上。
-         * **以后再加工具，这里的号跟着顺延。**
-         */
-        name: decl[20].name,
-        description: decl[20].description,
-        parameters: decl[20].parameters,
-        tags: [...decl[20].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { time?: string; what?: string };
-          return this.setSlot(a.time ?? '', a.what ?? '');
-        },
-      },
-      {
-        /*
-         * 21：特意去吃什么。**加在最后一个**，前面 0–20 的号一个都没动 ——
-         * 那串号是写死的，插在中间会把后面每个工具的名字和参数表整体错位一格。
-         */
-        name: decl[21].name,
-        description: decl[21].description,
-        parameters: decl[21].parameters,
-        tags: [...decl[21].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { dish?: string; time?: string };
-          return await this.eat(a.dish ?? '', a.time ?? '');
-        },
-      },
-      {
-        /* 22：留路标（2026-11-14 加）。前面 0–21 的号一个都没动。 */
-        name: decl[22].name,
-        description: decl[22].description,
-        parameters: decl[22].parameters,
-        tags: [...decl[22].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { text?: string; city?: string };
-          return this.signpost(a.text ?? '', a.city ?? '');
-        },
-      },
-      {
-        /* 23：再待一天（2026-11-15 加）。前面 0–22 的号一个都没动。 */
-        name: decl[23].name,
-        description: decl[23].description,
-        parameters: decl[23].parameters,
-        tags: [...decl[23].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { reason?: string };
-          return await this.stayOneMoreDay(a.reason ?? '');
-        },
-      },
-      {
-        name: decl[24].name,
-        description: decl[24].description,
-        parameters: decl[24].parameters,
-        tags: [...decl[24].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { reason?: string };
-          return this.giveUpPledge(this.worldNow(), a.reason ?? '');
-        },
-      },
+        }
+        const days = Number(a.days ?? 7);
+        const entries = this.diary.recent(Math.max(1, Math.min(60, days)));
+        if (!entries.length) return { text: '日记还是空的，一天都还没写。' };
+        return {
+          text: entries
+            .map((e) => `${e.dateKey} · ${e.cityName}\n${e.body}`)
+            .join('\n\n---\n\n')
+            + (this.diary.count() > entries.length
+              ? `\n\n（这里只是最近 ${entries.length} 天，一共写了 ${this.diary.count()} 天。更早的按月看：month=YYYY-MM。）`
+              : ''),
+        };
+      }),
+      make('journey_stats', async (args) => {
+        const a = (args ?? {}) as { scope?: string; period?: string; month?: string; year?: string };
+        const scope = String(a.scope ?? 'summary').trim().toLowerCase();
+        if (scope === 'monthly') return await this.writeMonthlyReport(String(a.period ?? a.month ?? ''));
+        if (scope === 'yearly') return this.writeYearlyReport(String(a.period ?? a.year ?? ''));
+        return { text: this.statsSummary() };
+      }),
+      make('journey_draw_to', async (args) => {
+        const a = (args ?? {}) as { city?: string; why?: string };
+        return this.addWish(a.city ?? '', a.why);
+      }),
+      make('journey_return_home', async () => {
+        const r = await this.beginReturn(this.worldNow());
+        return { text: r.text };
+      }),
+      make('journey_photo', async (args, ctx) => {
+        const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string };
+        const subject = (a.subject ?? (a.view === 'sky' ? 'sky' : 'ground')) as PhotoSubject;
+        const view = (a.view === 'sky' || subject === 'sky' ? 'sky' : 'ground') as 'ground' | 'sky';
+        return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '', ctx?.signal, a.prompt ?? '', a.title ?? '');
+      }, { interruptible: true }),
+      make('journey_invite', async (args) => {
+        const a = (args ?? {}) as { to?: string; days?: number; note?: string; meet?: string };
+        return await this.inviteSomeone(a.to ?? '', a.days, a.note ?? '', a.meet);
+      }),
+      make('journey_accept', async (args) => {
+        const a = (args ?? {}) as { id?: string };
+        const id = String(a.id ?? '').trim();
+        return id ? await this.takeInvite(id) : await this.listNearbyInvites();
+      }),
+      make('journey_go_to', async (args) => {
+        const a = (args ?? {}) as { city?: string; mode?: string };
+        return await this.goTo(a.city ?? '', a.mode ?? '');
+      }),
+      make('journey_pet', async (args) => {
+        const a = (args ?? {}) as { name?: string; impression?: string };
+        return this.petMemory(a.name ?? '', a.impression ?? '');
+      }),
+      make('journey_taste', async (args) => {
+        const a = (args ?? {}) as { kind?: string; name?: string; note?: string; like?: boolean };
+        return this.taste(a.kind, a.name, a.note, a.like);
+      }),
+      make('journey_lodging', async (args) => {
+        const a = (args ?? {}) as { change?: boolean; want?: string; reason?: string };
+        if (!a.change) return this.lodgingInfo();
+        return await this.changeLodging(a.want ?? 'any', a.reason ?? '');
+      }),
+      make('journey_rent_car', async (args) => {
+        const a = (args ?? {}) as { days?: number; ev?: boolean; tier?: string };
+        return await this.rentCar(a.days ?? 3, a.ev, a.tier as CarTier | undefined);
+      }),
+      make('journey_rest', async (args) => {
+        const a = (args ?? {}) as { reason?: string };
+        return await this.restNow(a.reason ?? '');
+      }),
+      make('journey_plan_change', async (args) => {
+        const a = (args ?? {}) as { spot?: string; instead?: string };
+        return await this.changePlan(a.spot ?? '', a.instead ?? '');
+      }),
+      make('journey_hotel_night', async (args) => {
+        const a = (args ?? {}) as { what?: string };
+        return await this.hotelNight(a.what ?? '');
+      }),
+      make('journey_spot_ride', async (args) => {
+        const a = (args ?? {}) as { how?: string; spot?: string };
+        return await this.spotRide(a.how ?? '', a.spot ?? '');
+      }),
+      make('journey_set_slot', async (args) => {
+        const a = (args ?? {}) as { time?: string; what?: string; spot?: string };
+        return this.setSlot(a.time ?? '', a.what ?? '', a.spot ?? '');
+      }),
+      make('journey_eat', async (args) => {
+        const a = (args ?? {}) as { dish?: string; time?: string };
+        return await this.eat(a.dish ?? '', a.time ?? '');
+      }),
+      make('journey_signpost', async (args) => {
+        const a = (args ?? {}) as { text?: string; city?: string };
+        return this.signpost(a.text ?? '', a.city ?? '');
+      }),
+      make('journey_stay', async (args) => {
+        const a = (args ?? {}) as { reason?: string };
+        return await this.stayOneMoreDay(a.reason ?? '');
+      }),
+      make('journey_give_up', async (args) => {
+        const a = (args ?? {}) as { reason?: string };
+        return this.giveUpPledge(this.worldNow(), a.reason ?? '');
+      }),
+      ...(this.cfg.allowModelEditPrompts ? createPromptEditorTools(this.promptEditor) : []),
     ];
   }
 
@@ -3197,6 +3949,34 @@ export class JourneyWorld implements World {
 
     const dest = cityByName(name);
     if (!dest) {
+      /*
+       * **景点名当目的地**（2026-11-25 读者来信：「鲸鲸想去涠洲岛，被买船票拦住」）。
+       *
+       * 涠洲岛是北海 `SPOTS` 里的一个地方，不是一座城 —— 走 `cityByName`
+       * 只会得到一句「编一个不存在的地方没意义」，而她那边正在说去买船票。
+       * 用户看到的就是「想上岛，被票卡住」，而真正缺的是「岛在哪座城」这一步。
+       *
+       * 现在的处理：**改去它所属的城，并在回执第一行说清为什么**。
+       * 她能到的只有城，到了城里再安排去那个地方 —— 这也是现实里的走法。
+       */
+      const owner = cityOfSpot(name);
+      if (owner) {
+        if (this.st.hereId === owner.id) {
+          return {
+            text: `「${name}」就在${owner.name}城里，不用为它买票挪地方 —— 想去看，在城里安排一天过去就行。`,
+            isError: true,
+          };
+        }
+        const r = await this.goTo(owner.name, modeWord);
+        /*
+         * 措辞按两种输入分开：「涠洲岛」→「涠洲岛在北海」；
+         * 「北海涠洲岛」→ 不要写成「北海涠洲岛在北海」，那是自己绕自己。
+         */
+        const head = name.includes(owner.name)
+          ? `${name} —— 先到${owner.name}，到了再安排去那个地方。`
+          : `「${name}」在${owner.name}。先到${owner.name}，到了再安排去那儿。`;
+        return { ...r, text: `${head}\n${r.text}` };
+      }
       return {
         text: `内置城市表里没有「${name}」。换个说法，或者给个近一点的大城市 —— 编一个不存在的地方没意义。`,
         isError: true,
@@ -3259,6 +4039,15 @@ export class JourneyWorld implements World {
         text: `她还在家歇着，${this.restDayLabel() ?? '过几天'} 才再动。这会儿叫她出门不合适 —— 跟他说一声。`,
         isError: true,
       };
+    }
+    if (this.st.phase === 'home') {
+      const sick = this.sickUntil();
+      if (sick.untilMs > this.realNow().getTime()) {
+        return {
+          text: `她这会儿在家生病静养（${sick.reason}），最多只能在家照料菜园动植物，出不了家门 —— 等病好透了再出发。`,
+          isError: true,
+        };
+      }
     }
     /*
      * **正在往回走：不开新的一趟。**
@@ -3405,6 +4194,15 @@ export class JourneyWorld implements World {
         };
       }
       mode = usable.find((m) => m.id === id) ?? null;
+      if (mode?.id === 'car' && !this.effectiveHasLicense()) {
+        const vehicle = /房车|旅居车/i.test(wanted) ? '开房车' : '自驾';
+        return {
+          text: this.hasLifeInstalled()
+            ? `她在「模拟鱼生」里还没考下驾照，没法${vehicle}——得先去把驾照考出来，或者换别的交通方式。`
+            : `还没考下驾照，没法${vehicle}——先在设置里开启有驾照，或者换别的交通方式。`,
+          isError: true,
+        };
+      }
       if (!mode) {
         /*
          * 点名的那个不可用 —— **必须说清为什么**，而不是换成另一种。
@@ -3438,10 +4236,18 @@ export class JourneyWorld implements World {
       };
     }
 
+    /*
+     * **这地方她以前到过没有**（2026-11-24 读者报告：「反复去同一个地方硬说自己没去过」）。
+     *
+     * 出发之后 `everVisited` 才会更新，所以要在动身之前问。
+     * 回执里点一句，省得她把回访说成头一回 —— 那是她随口编，不是世界给的事实。
+     */
+    const beenThere = this.st.everVisited.includes(dest.id);
+
     if (this.st.phase === 'home') {
-      await this.depart(now, true, { to: dest, mode: mode ?? undefined });
+      await this.depart(now, true, { to: dest, mode: mode ?? undefined, modeWord: wanted });
     } else {
-      await this.moveOn(now, from, { to: dest, mode: mode ?? undefined });
+      await this.moveOn(now, from, { to: dest, mode: mode ?? undefined, modeWord: wanted });
     }
 
     if (this.st.phase !== 'traveling' || !this.st.leg) {
@@ -3467,6 +4273,7 @@ export class JourneyWorld implements World {
     return {
       text: `出发了：${from.name} → ${dest.name}，${real?.name ?? leg.modeId}，${leg.km} 公里，`
         + `${humanHours(leg.durationWorldHours)}。`
+        + (beenThere ? `\n（${dest.name}她以前到过 —— 这是「又来」，不是头一回。）` : '')
         + (wanted && leg.modeId !== modeIdOf(wanted) ? '（他要的那种走法用不了，已换成这种，记得说一声。）' : '')
         + '这件事该跟他说一句 —— 说清去哪、怎么去、大概多久。',
     };
@@ -3520,6 +4327,15 @@ export class JourneyWorld implements World {
     }
     const usable = usableModesFor(from, dest, leg.km);
     const mode = usable.find((m) => m.id === id);
+    if (mode?.id === 'car' && !this.effectiveHasLicense()) {
+      const vehicle = /房车|旅居车/i.test(wanted) ? '房车' : '自驾';
+      return {
+        text: this.hasLifeInstalled()
+          ? `她在「模拟鱼生」里还没考下驾照，改签不了${vehicle}——先考下驾照再开，这一程换别的走法。`
+          : `还没考下驾照，改签不了${vehicle}——先考下驾照再开，这一程换别的走法。`,
+        isError: true,
+      };
+    }
     if (!mode) {
       const why = modeById(id);
       const reason = why?.maxKm && leg.km > why.maxKm
@@ -3552,7 +4368,7 @@ export class JourneyWorld implements World {
     }
 
     const refund = this.refundFare(leg);
-    const grade = this.pickSeatFor(mode.id, leg.km, this.legCrossBorder({ fromId: from.id, toId: dest.id } as Journey));
+    const grade = this.pickSeatFor(mode.id, leg.km, this.legCrossBorder({ fromId: from.id, toId: dest.id } as Journey), wanted, { from, to: dest });
     const fresh = this.buyTicket(buildJourney({
       from, to: dest, mode, km: leg.km, at: now, speed: this.speedNow(), grade,
     }));
@@ -3594,6 +4410,15 @@ export class JourneyWorld implements World {
     if (!id) return { text: `「${modeWord}」不是她认得的交通方式。`, isError: true };
     const usable = usableModesFor(from, dest, km);
     const mode = usable.find((m) => m.id === id);
+    if (mode?.id === 'car' && !this.effectiveHasLicense()) {
+      const vehicle = /房车|旅居车/i.test(modeWord) ? '房车' : '自驾';
+      return {
+        text: this.hasLifeInstalled()
+          ? `她在「模拟鱼生」里还没考下驾照，去${dest.name}定不了${vehicle}——先考下驾照再定，或者换别的走法。`
+          : `还没考下驾照，去${dest.name}定不了${vehicle}——先考下驾照再定，或者换别的走法。`,
+        isError: true,
+      };
+    }
     if (!mode) {
       const why = modeById(id);
       return {
