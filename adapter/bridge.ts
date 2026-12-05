@@ -24,10 +24,10 @@ import { RawHost, SILENT_LOGGER, withHostFallback, type Logger } from './host.ts
 import { LocalMediaStore } from './media.ts';
 import { buildPrompt, sanitizePlatformText } from './prompt.ts';
 import {
-  DEFAULT_GROK_TEMPLATE, DEFAULT_SCENE_TEMPLATE, describeShape, generateSceneImageBytes,
-  generateSelfieBytes, installPhotoProxy, isBuiltInTemplate, modelShapeHint,
+  describeShape, generateReportPhoto,
+  installPhotoProxy, modelShapeHint,
   resolveImageShape, selfieTimeoutMs,
-  type ResolvedShape, type SceneTemplateOptions, type SelfieOptions, type ShapeInput,
+  type ResolvedShape, type SelfieOptions, type ShapeInput,
 } from './selfie.ts';
 import { buildScenePrompt, loadPhotoHelpers, type SceneConfigOptions } from './photo-prompt.ts';
 import { authoredPhotoText, companionFromState, readCompanionState, record, text, type CompanionPhotoContext } from './companion-photo.ts';
@@ -299,7 +299,7 @@ export class RawBridge {
       const properties = record(tool.parameters.properties);
       return {
         ...tool,
-        description: `${tool.description} For a requested solo portrait set cast="solo"; for a shot with no characters set cast="scene". Leave cast="auto" for a travel photo with the companion who is actually present. Write the full image prompt consistent with that cast; don't invent companions. Include the character's current mood or requested expression when known, and describe clothing suited to the actual weather rather than preserving the reference outfit.`,
+        description: `${tool.description} For a requested solo portrait set cast="solo"; for a shot with no characters set cast="scene". Leave cast="auto" for a travel photo with the companion who is actually present. Write the full image prompt consistent with that cast; don't invent companions. Include the character's current mood or requested expression when known, and describe clothing suited to the actual weather rather than preserving the reference outfit. Do not prescribe a whole-image art style; the plugin applies separate styles to background and characters.`,
         parameters: {
           ...tool.parameters,
           properties: {
@@ -318,6 +318,10 @@ export class RawBridge {
     try {
       const input = record(args);
       if (name !== 'journey_photo' || input.__journeyLlmPhoto !== true) {
+        if (name === 'journey_photo' && (input.view === 'sky' || input.subject === 'sky')) {
+          const scene: CompanionPhotoContext = { cast: 'scene', collage: false, roleDescription: '' };
+          return normalizeToolResult(await this.photoContext.run(scene, () => tool.handler?.(args)));
+        }
         return normalizeToolResult(await tool.handler?.(args));
       }
       const { __journeyLlmPhoto: _origin, cast, prompt, ...upstreamArgs } = input;
@@ -334,6 +338,27 @@ export class RawBridge {
     }
   }
 
+  private photoCompanion(state: unknown, cityId: string): CompanionPhotoContext['companion'] {
+    const configured = this.cfg?.partnerReference;
+    const refs = (Array.isArray(configured) ? configured : []).map(text).filter(Boolean).map((ref) => this.resolveReference(ref));
+    return companionFromState(state, cityId, refs);
+  }
+
+  private async automaticPhotoContext(): Promise<CompanionPhotoContext> {
+    const world = this.w() as JourneyWorldType & { photoSceneNow?: () => unknown };
+    const current = record(world.photoSceneNow?.());
+    const snapshot = current.ok === true ? null : await this.snapshot().catch(() => null);
+    const cityId = current.ok === true ? text(record(current.city).id) : snapshot?.mode === 'traveling' ? '' : text(snapshot?.place.id);
+    const state = cityId ? await readCompanionState(join(this.dataDir, 'state.json')) : null;
+    const companion = this.photoCompanion(state, cityId);
+    const cfg = this.cfg ?? {};
+    return {
+      cast: 'auto', collage: cfg.partnerReferenceCollage !== false,
+      roleDescription: text(cfg.imageCast) || text(cfg.selfieSubject) || this.botName,
+      ...(companion ? { companion } : {}),
+    };
+  }
+
   private async makePhotoContext(args: Record<string, unknown>, authored: string, nativePrompt: boolean): Promise<CompanionPhotoContext> {
     const cfg = this.cfg ?? {};
     const cast = args.view === 'sky' || args.subject === 'sky' || args.cast === 'scene'
@@ -347,8 +372,7 @@ export class RawBridge {
     const current = record(world.photoSceneNow?.());
     const city = record(current.city);
     const cityId = current.ok === true ? text(city.id) : snapshot?.mode === 'traveling' ? '' : text(snapshot?.place.id);
-    const refs = (Array.isArray(cfg.partnerReference) ? cfg.partnerReference : []).map(text).filter(Boolean).map((ref) => this.resolveReference(ref));
-    const companion = cast === 'auto' ? companionFromState(state, cityId, refs) : undefined;
+    const companion = cast === 'auto' ? this.photoCompanion(state, cityId) : undefined;
     const chinese = !authored ? cfg.imageLang === 'zh' : /[\u4e00-\u9fff]/.test(authored);
     const date = (text(current.dateKey) || snapshot?.dateKey || '').split('-');
     const cityName = text(city.name) || text(snapshot?.place.name);
@@ -560,7 +584,6 @@ export class RawBridge {
     const modeRaw = stringOf(cfg.selfieMode).toLowerCase();
     const selfieModel = stringOf(cfg.selfieModel).trim();
     const api = stringOf(cfg.selfieApi) || stringOf(cfg.imageApi);
-    const shape = resolveImageShape(this.shapeInput(cfg, api));
     return {
       enabled: true,
       references,
@@ -580,35 +603,12 @@ export class RawBridge {
       quality: stringOf(cfg.imageQuality).trim(),
       timeoutMs: selfieTimeoutMs(Number(cfg.imageTimeoutSec) || 0),
       subject: stringOf(cfg.selfieSubject) || '她本人',
-      promptTemplate: this.selfieTemplate(cfg, shape),
-      // 画风从这条路径起也生效：模板里的 {style} 就是它。
-      style: this.imageStyle(),
+      promptTemplate: '',
+      useUpstreamPrompt: true,
       // 兼容开关：有些上游不认 response_format / size，带上就 400。
       noResponseFormat: cfg.imageNoResponseFormat === true,
       noSize: cfg.imageNoSize === true,
     };
-  }
-
-  /**
-   * 出镜模板的取值顺序：**统一模板** `imagePromptTemplate` → 旧字段 `selfiePrompt`
-   * （兼容读取，面板上已经合并掉了）→ 按形状给的内置默认（两处都没写过自己的内容时）。
-   *
-   * 空串交给 `selfie.ts` 回落到通用默认模板。老用户只填过 `selfie_prompt` 的，
-   * 内容原样生效，不要求他重填一遍 —— **绝不**因为换了服务商就覆盖用户写的提示词。
-   *
-   * 「填过」的判据是 `isBuiltInTemplate`：老版本的面板默认值和插件迁移都曾把通用模板
-   * 落进这个字段，非空就当用户写过，Grok 那份编辑型默认模板就永远轮不到。
-   *
-   * 唯一按形状换默认值的是 Grok：它的官方提示词纪律要求「编辑请求先说要改什么、
-   * 再一句话锁定主体」，而通用默认模板里那一长串「不要换脸、不要变成陌生人、
-   * 没有文字水印边框」正是它建议避免的写法。
-   */
-  private selfieTemplate(cfg: Record<string, unknown>, shape: ResolvedShape): string {
-    const fresh = stringOf(cfg.imagePromptTemplate).trim();
-    if (fresh && !isBuiltInTemplate(fresh)) return fresh;
-    const legacy = stringOf(cfg.selfiePrompt).trim();
-    if (legacy && !isBuiltInTemplate(legacy)) return legacy;
-    return shape.shape === 'grok' ? DEFAULT_GROK_TEMPLATE : '';
   }
 
   /** 「出镜自拍」开了、但生图协议是 ComfyUI 且没单独配 selfieApi —— 自拍/汇报配图应整体停用。 */
@@ -617,25 +617,16 @@ export class RawBridge {
     return proto === 'comfyui' && !stringOf(cfg.selfieApi).trim();
   }
 
-  /**
-   * 空镜（没开自拍）的模板配置。
-   *
-   * 单独一套模板而不是复用自拍那套：自拍模板里有「画面里只有她一个人」，
-   * 套到风景上就把空镜画成了人像 —— 上游空镜的纪律恰恰是「画面里没有人物」。
-   * `image_prompt_for_scene=false` 时返回 null，回到「上游发什么就发什么」的老行为。
-   */
-  private sceneOptions(): SceneTemplateOptions | null {
-    const cfg = this.cfg as unknown as Record<string, unknown> | null;
-    if (!cfg || cfg.imagePromptForScene === false) return null;
+  /** 用户填的「画面风格」（`image_style`）；`none` 与空串在模板渲染时才区分。 */
+  private regionalStyles(): { background: string; character: string } | undefined {
+    const cfg = this.cfg;
+    if (!cfg || (cfg.imageBackgroundStyle === undefined && cfg.imageCharacterStyle === undefined)) return undefined;
     return {
-      enabled: true,
-      promptTemplate: stringOf(cfg.imagePromptSceneTemplate).trim() || DEFAULT_SCENE_TEMPLATE,
-      style: this.imageStyle(),
-      subject: stringOf(cfg.selfieSubject),
+      background: text(cfg.imageBackgroundStyle) || '真实摄影',
+      character: text(cfg.imageCharacterStyle) || '动漫画风',
     };
   }
 
-  /** 用户填的「画面风格」（`image_style`）；`none` 与空串在模板渲染时才区分。 */
   private imageStyle(): string {
     const cfg = this.cfg as unknown as Record<string, unknown> | null;
     return cfg ? stringOf(cfg.imageStyle).trim() : '';
@@ -653,7 +644,7 @@ export class RawBridge {
     const cfg = this.cfg as unknown as Record<string, unknown> | null;
     if (!cfg) return { style: '' };
     return {
-      style: stringOf(cfg.imageStyle).trim(),
+      style: this.regionalStyles() ? 'none' : stringOf(cfg.imageStyle).trim(),
       minimal: cfg.imageMinimal === true,
       cast: stringOf(cfg.imageCast).trim(),
     };
@@ -678,8 +669,6 @@ export class RawBridge {
     if (!selfie && this.comfySelfieBlocked(cfg)) {
       this.log.info('生图协议是 ComfyUI：自拍套壳与主动汇报配图不生效（要用的话单独配 selfie_api 指向云端生图服务）。');
     }
-    // 开了自拍就不需要再套空镜模板 —— 两条路径互斥，同一时刻只有一套模板生效。
-    const scene = selfie ? null : this.sceneOptions();
     // 兼容开关是全局的：即使没开自拍/模板，也要拦下来把字段删掉再发。
     const compat = {
       noResponseFormat: cfg.imageNoResponseFormat === true,
@@ -693,17 +682,21 @@ export class RawBridge {
       (model) => resolveImageShape({ ...sceneShapeInput, model }).shape === 'grok',
     );
     const llmPhotoEnabled = text(cfg.imageProtocol).toLowerCase() !== 'comfyui';
-    if (!llmPhotoEnabled && !selfie && !scene && models.length === 0 && !compatActive && !sceneMayUseGrok) return;
+    if (!llmPhotoEnabled && !selfie && models.length === 0 && !compatActive && !sceneMayUseGrok) return;
     const proxy = installPhotoProxy({
-      ...(llmPhotoEnabled ? { photoContext: () => this.photoContext.getStore() } : {}),
+      ...(llmPhotoEnabled ? {
+        photoContext: () => this.photoContext.getStore(),
+        automaticPhotoContext: () => this.automaticPhotoContext(),
+      } : {}),
       models,
       selfie,
-      scene,
       compat,
       shape: sceneShapeInput,
       quality: stringOf(cfg.imageQuality).trim(),
       clock: () => this.localClock(),
       portraitFacts: () => this.portraitFacts(),
+      useUpstreamPrompt: true,
+      styles: this.regionalStyles(),
       hasTextCast: () => Boolean(text(this.cfg?.imageCast)),
     }, this.log);
     this.uninstallSelfie = proxy.uninstall;
@@ -732,20 +725,8 @@ export class RawBridge {
     if (models.length > 1) {
       this.log.info(`生图模型降级已启用：${models.join(' → ')}`);
     }
-    /*
-     * 把「画风从哪来」写在一行里。排查出图风格时，这行比读代码快 ——
-     * 画面风格对自拍、空镜、主动汇报配图是不是真的生效，看这一行就知道。
-     */
-    const freshTemplate = stringOf(cfg.imagePromptTemplate).trim();
-    const legacyTemplate = stringOf(cfg.selfiePrompt).trim();
-    const templateSource = freshTemplate && !isBuiltInTemplate(freshTemplate)
-      ? 'image_prompt_template'
-      : legacyTemplate && !isBuiltInTemplate(legacyTemplate)
-        ? 'selfie_prompt（旧字段）'
-        : activeShape.shape === 'grok' ? '内置默认（grok 编辑型）' : '内置默认';
-    this.log.info(
-      `生图提示词：画风「${this.imageStyle() || '（留空=真实旅行照片）'}」｜模板 ${templateSource}｜空镜套模板 ${scene ? '开' : '关'}`,
-    );
+    const styles = this.regionalStyles();
+    this.log.info(`生图提示词不套旧模板：${styles ? `背景画风「${styles.background}」，人物画风「${styles.character}」` : `上游画风「${this.imageStyle() || '默认'}」`}。`);
   }
 
   /**
@@ -829,9 +810,7 @@ export class RawBridge {
    * `photoPrompt()`，含用户的「画面风格」与极简/人物开关），末尾再附一行她此刻在做什么。
    * 不写上游 photo 事件、不进相册。
    *
-   * **配图不要求自拍**：开着 `selfie_enabled` 就带参考图出她的自拍；关着就出她眼前的景
-   * （走空镜模板，守住「画面里没有人物」）。以前这里绑死在自拍链路上，于是
-   * 「不想每句话都塞一张自拍、但想配一张风景」这种用法直接配不出来。
+   * 与相册共用出镜判断：关闭自拍时为空镜，开启时按实际同行状态选择单人或合照。
    *
    * 以前这里还直接拿汇报文本当提示词，`image_style` 一个字都不参与 —— 同一个人设，
    * 相册里是动漫、主动汇报里是真人照片。上游导入失败或快照缺字段时退回旧写法，
@@ -855,25 +834,28 @@ export class RawBridge {
     try {
       const clock = await this.localClock();
       const selfie = this.selfieOptions();
-      const image = selfie
-        ? await generateSelfieBytes(prompt, selfie, this.proxyFetch, this.log, clock ?? undefined, await this.portraitFacts().catch(() => undefined))
-        // 自拍关着：出空镜。同一套场景描述 + 空镜模板 + 形状改写，不再要求「必须开自拍」。
-        : await generateSceneImageBytes(prompt, {
-          api,
-          key: stringOf(cfg.selfieKey) || stringOf(cfg.imageKey),
-          model: this.imageModels(),
-          shape: this.shapeInput(cfg, api),
-          compat: {
-            noResponseFormat: cfg.imageNoResponseFormat === true,
-            noSize: cfg.imageNoSize === true,
-          },
-          quality: stringOf(cfg.imageQuality).trim(),
-          size: stringOf(cfg.imageSize),
-          timeoutMs: selfieTimeoutMs(Number(cfg.imageTimeoutSec) || 0),
-          scene: this.sceneOptions(),
-        }, this.proxyFetch, this.log, clock ?? undefined);
+      const bytes = await generateReportPhoto(prompt, {
+        selfie,
+        models: this.imageModels(),
+        shape: this.shapeInput(cfg, api),
+        compat: {
+          noResponseFormat: cfg.imageNoResponseFormat === true,
+          noSize: cfg.imageNoSize === true,
+        },
+        quality: stringOf(cfg.imageQuality).trim(),
+        useUpstreamPrompt: true,
+        styles: this.regionalStyles(),
+        clock: async () => clock,
+        portraitFacts: () => this.portraitFacts(),
+        automaticPhotoContext: () => this.automaticPhotoContext(),
+      }, {
+        api,
+        key: stringOf(cfg.selfieKey) || stringOf(cfg.imageKey),
+        size: stringOf(cfg.imageSize).trim(),
+        timeoutMs: selfieTimeoutMs(Number(cfg.imageTimeoutSec) || 0),
+      }, this.proxyFetch, this.log);
       this.lastReportImageError = '';
-      return image.bytes;
+      return bytes;
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       // 留着这句话：聊天里那句小提示要能说清「为什么没图」，而不是只说一句抱歉。

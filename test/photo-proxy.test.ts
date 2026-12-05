@@ -193,7 +193,7 @@ test('空镜套模板关掉时完全不接管，上游原话直发', async () =>
   }
 });
 
-test('RawBridge 关掉 imagePromptForScene 后，空镜不吃模板；开着才吃', async () => {
+test('RawBridge 空镜保留上游提示词，不受旧模板和开关影响', async () => {
   for (const forScene of [true, false]) {
     const seen: string[] = [];
     const server = createServer((req, res) => {
@@ -219,6 +219,7 @@ test('RawBridge 关掉 imagePromptForScene 后，空镜不吃模板；开着才�
         imageModel: 'mock-model',
         imageStyle: '动漫画风',
         imagePromptForScene: forScene,
+        imagePromptSceneTemplate: '旧空镜模板：{scene}',
       },
       wrapper: { offline: false },
     }), 'utf8');
@@ -231,14 +232,8 @@ test('RawBridge 关掉 imagePromptForScene 后，空镜不吃模板；开着才�
       const result = await ui.invoke('album', 'shoot', []) as { ok?: boolean; reason?: string };
       assert.equal(result.ok, true, result.reason);
       assert.equal(seen.length, 1);
-      // 上游原话里没有「时间：」这一行 —— 它只可能来自套壳的模板。
-      if (forScene) {
-        assert.match(seen[0]!, /时间：/);
-        assert.match(seen[0]!, /动漫画风/);
-      } else {
-        assert.doesNotMatch(seen[0]!, /时间：/);
-        assert.match(seen[0]!, /^动漫画风：/);
-      }
+      assert.doesNotMatch(seen[0]!, /旧空镜模板|时间：/);
+      assert.match(seen[0]!, /^动漫画风：/);
     } finally {
       await bridge.stop();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -401,6 +396,28 @@ async function capturePhoto(
     proxy.uninstall();
   }
 }
+
+test('自动拍照按自拍开关和在场伙伴决定出镜，保留无文字约束', async () => {
+  const original = '洱海，晴。没有人物，没有文字。构图：本人单人自拍。';
+  const options = {
+    useUpstreamPrompt: true, scene: null, photoContext: () => undefined,
+    selfie: { ...selfieOptions, useUpstreamPrompt: true },
+    automaticPhotoContext: async () => duoContext,
+  };
+  const [duo] = await capturePhoto(duoContext, options, original);
+  assert.equal((duo?.payload?.images as unknown[]).length, 2);
+  assert.match(String(duo?.payload?.prompt), /本人和旅伴甲两位/);
+  assert.match(String(duo?.payload?.prompt), /没有文字/);
+  assert.doesNotMatch(String(duo?.payload?.prompt), /没有人物|单人自拍/);
+  const [solo] = await capturePhoto(duoContext, { ...options, automaticPhotoContext: async () => ({ ...duoContext, companion: undefined }) }, '洱海。画面里没有人物、没有文字。');
+  assert.match(String(solo?.payload?.prompt), /单人自拍/);
+  assert.match(String(solo?.payload?.prompt), /没有文字/);
+  assert.doesNotMatch(String(solo?.payload?.prompt), /没有人物/);
+  const [empty] = await capturePhoto(duoContext, { ...options, selfie: null, photoContext: () => duoContext }, original);
+  assert.equal(empty?.url, 'https://scene.example.com/v1/images/generations');
+  assert.match(String(empty?.payload?.prompt), /不出现人物/);
+  assert.doesNotMatch(String(empty?.payload?.prompt), /旅伴甲|单人自拍/);
+});
 
 test('双人照片按 Grok、OpenAI、Qwen 形状传两个按顺序的参考，保留已编译创作提示词', async () => {
   const context = { ...duoContext, authoredPrompt: '雨后石桥上的倒影，低角度。' };

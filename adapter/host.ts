@@ -5,10 +5,9 @@
  * `{ blobs: [{ handle }] }` 会被上游 `maybePhoto` 当成照片句柄。这里用
  * `LocalMediaStore` 写 `<dataDir>/media/`，句柄就是文件名。
  */
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { EventLog, type EventPhoto, type EventRecord, type TriggerMode } from './events.ts';
 import { LocalMediaStore } from './media.ts';
+import { createSidecarLogWriter } from './sidecar-log.ts';
 
 export interface Logger {
   info(msg: string): void;
@@ -33,25 +32,17 @@ export interface LogOptions {
 export function createLogger(dataDir: string, opts: LogOptions = {}): Logger {
   const echo = opts.echo ?? true;
   const verbose = opts.verbose ?? false;
-  const file = join(dataDir, 'logs', 'sidecar.log');
-  let ready = false;
+  const append = createSidecarLogWriter(dataDir);
 
   const write = (level: 'INFO' | 'WARN' | 'ERROR' | 'DEBUG', msg: string): void => {
-    const line = `${new Date().toISOString()} [${level}] ${msg}`;
+    const now = Date.now();
+    const line = `${new Date(now).toISOString()} [${level}] ${msg}`;
     if (echo) {
       if (level === 'ERROR') console.error(line);
       else if (level === 'WARN') console.warn(line);
       else console.log(line);
     }
-    try {
-      if (!ready) {
-        mkdirSync(join(dataDir, 'logs'), { recursive: true });
-        ready = true;
-      }
-      appendFileSync(file, `${line}\n`, 'utf8');
-    } catch {
-      // 日志写不进去不影响旅行。
-    }
+    append(line, now);
   };
 
   return {

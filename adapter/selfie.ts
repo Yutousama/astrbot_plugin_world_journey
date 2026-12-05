@@ -74,6 +74,7 @@ export interface SelfieOptions {
   readonly timeoutMs?: number;
   readonly subject: string;
   readonly promptTemplate: string;
+  readonly useUpstreamPrompt?: boolean;
   /**
    * 用户的「画面风格」（`image_style`）。填了就是模板里的 `{style}`；
    * 模板没写 `{style}` 时补一行「画风：X」。留空或 `none` = 不指定。
@@ -259,10 +260,32 @@ function supportsDualReference(shape: ImageShape, model: string): boolean {
     || (shape === 'wan' && QWEN_IMAGE_MODEL.test(model));
 }
 
+/** 把画风限定在各自区域，不把上游或参考图的风格扩散到整张图。 */
+export function applyRegionalStyles(prompt: string, styles: PhotoProxyOptions['styles'], hasPerson: boolean): string {
+  if (!styles) return prompt;
+  const background = normalizeStyle(styles.background);
+  const character = hasPerson ? normalizeStyle(styles.character) : '';
+  if (!background && !character) return prompt;
+  const photographic = /^(?:真实摄影|真实照片|实拍|photorealistic)$/i.test(background);
+  const rules = [background && `背景画风：${background}。只用于建筑、天空、地面等环境。${photographic ? '背景呈现实拍照片的材质、光影和细节，不使用动漫描边或平涂。' : ''}`,
+    character && `人物画风：${character}。只用于出镜角色，不应用到背景。`,
+    background && character && background !== character && '分别渲染背景和人物，不统一成一种画风；保持人物与环境的光照和透视一致。'];
+  return `${prompt}\n画风按以下区域设置为准（优先于正文中描述整张图的画风）：\n${rules.filter(Boolean).join('\n')}`;
+}
+
+// 只去掉出镜约束，不吞掉同句后面的「没有文字／水印」。
+function withoutEmptyCast(prompt: string): string {
+  return prompt.replace(/(?:画面(?:里|中)?\s*)?(?:没有|不要|不出现|不含|无|不画)\s*(?:任何)?(?:人物|角色|行人|路人)(?:出现)?[，、,。；;]?|\b(?:no (?:visible )?(?:people|persons|human figures|characters)|without (?:any )?(?:people|human figures|characters))\b[,;. ]*/gi, '');
+}
+
+function withoutSoloCast(prompt: string): string {
+  return prompt.replace(/构图[：:]\s*本人单人自拍[。.]?|(?:出镜要求[：:]\s*)?只描绘本人一位角色(?:[，,]\s*不出现其他人)?[。.]?|画面里只有(?:这|她|他|本人)?(?:这)?一个人(?:[，,]\s*不要出现其他人)?[。.]?|画面里有一个人[：:][^。\n]*[。]?|\b(?:solo selfie|single[- ]person selfie|only one (?:person|character))\b[,;. ]*/gi, '');
+}
+
 function neutralCompanionScene(prompt: string): string {
   return prompt
     .replace(/^一张真实旅行照片：/, '')
-    .replace(/(?:画面里(?:没有人物|有一个人|只有这一个人|没有其他人)|视角像路过的人|胶片质感|远处有几个观众|远处散着几个很小的行人)[^。！？\n]*[。！？]?/g, '')
+    .replace(/(?:视角像路过的人|胶片质感|远处有几个观众|远处散着几个很小的行人)[^。！？\n]*[。！？]?/g, '')
     .trim();
 }
 
@@ -454,9 +477,13 @@ export interface PhotoProxyOptions {
    */
   readonly clock?: () => Promise<string | null>;
   readonly portraitFacts?: () => Promise<PortraitFacts>;
+  readonly useUpstreamPrompt?: boolean;
+  readonly report?: boolean;
+  readonly styles?: { readonly background: string; readonly character: string };
   readonly hasTextCast?: () => boolean;
   /** 仅当前拍照请求的出镜意图；无上下文时保留旧行为。 */
   readonly photoContext?: () => CompanionPhotoContext | undefined;
+  readonly automaticPhotoContext?: () => Promise<CompanionPhotoContext>;
   readonly composeCompanionReference?: typeof composeCompanionReference;
 }
 
@@ -740,6 +767,19 @@ export function installPhotoProxy(
   log: SelfieLogger,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): PhotoProxy {
+  const wrapper = createPhotoFetch(opts, log, fetchImpl);
+  if (wrapper === fetchImpl) return { uninstall: () => {}, fetch: fetchImpl };
+  globalThis.fetch = wrapper;
+  return {
+    fetch: fetchImpl,
+    uninstall: () => {
+      if (globalThis.fetch === wrapper) globalThis.fetch = fetchImpl;
+    },
+  };
+}
+
+/** 构造可单独调用的生图处理器，不替换全局 fetch。 */
+function createPhotoFetch(opts: PhotoProxyOptions, log: SelfieLogger, fetchImpl: typeof fetch): typeof fetch {
   const models = modelListOf(opts.models);
   const selfie = opts.selfie?.enabled === true ? opts.selfie : null;
   /*
@@ -789,7 +829,7 @@ export function installPhotoProxy(
   const shapeActive = sceneShapes.some((s) => s.shape === 'grok');
   // 自拍、空镜套模板、配了「第二个模型」、开了兼容开关或要改形状时才需要拦请求。
   const legacyActive = selfie || scene || models.length >= 2 || compatActive || shapeActive;
-  if (!legacyActive && !opts.photoContext) return { uninstall: () => {}, fetch: fetchImpl };
+  if (!legacyActive && !opts.photoContext && !opts.useUpstreamPrompt) return fetchImpl;
   if (selfie && selfie.references.length === 0) {
     log.warn('自拍已开启，但没有参考图；照片会失败而不是退回空镜。请在插件配置里上传 selfie_reference。');
   }
@@ -801,11 +841,12 @@ export function installPhotoProxy(
     const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
     if (!body || !prompt) return original(input, init);
 
-    const context = opts.photoContext?.();
+    const context = opts.photoContext?.() ?? (selfie ? await opts.automaticPhotoContext?.().catch(() => undefined) : undefined);
     const authored = Boolean(context?.authoredPrompt);
-    const companion = context?.cast === 'auto' ? context.companion : undefined;
+    const companion = context?.cast === 'auto' && (selfie || !opts.useUpstreamPrompt) ? context.companion : undefined;
     const explicitCast = context?.cast === 'scene' || context?.cast === 'solo';
-    if (!legacyActive && !authored && !companion && !explicitCast && !opts.hasTextCast?.()) return original(input, init);
+    const forceEmpty = opts.useUpstreamPrompt === true && (!selfie || context?.cast === 'scene');
+    if (!legacyActive && !authored && !companion && !explicitCast && !forceEmpty && !opts.hasTextCast?.()) return original(input, init);
     const self = context?.cast === 'scene' ? null : selfie;
     let edit = self;
     let references: ReferenceImage[] = [];
@@ -840,18 +881,24 @@ export function installPhotoProxy(
     let outgoingPrompt = compiled;
     let clock: string | undefined;
     if (!authored && context && (companion || (explicitCast && !edit))) {
-      const fallback = await context.buildFallback?.().catch(() => undefined);
+      const fallback = opts.useUpstreamPrompt ? undefined : await context.buildFallback?.().catch(() => undefined);
       const clean = neutralCompanionScene(fallback?.trim() || prompt);
       outgoingPrompt = withNoTextGuard(clean);
     }
-    if (context?.cast === 'scene') outgoingPrompt += '\n出镜要求：只描绘场景，不出现人物。';
-    if (context?.cast === 'solo' && (authored || !edit)) {
+    if (companion) outgoingPrompt = withoutSoloCast(withoutEmptyCast(outgoingPrompt)).trim();
+    if (forceEmpty) {
+      const landscape = withoutSoloCast(withoutEmptyCast(outgoingPrompt))
+        .replace(/人物以参考图为准[：:][^。\n]*。?/g, '')
+        .replace(/远处(?:散着)?(?:几个|零星)[^。\n]*(?:行人|人影)[^。\n]*。?/g, '').trim();
+      outgoingPrompt = `${landscape}\n出镜要求：只描绘场景，不出现人物。`;
+    } else if (context?.cast === 'scene') outgoingPrompt += '\n出镜要求：只描绘场景，不出现人物。';
+    if (!forceEmpty && context?.cast === 'solo' && (authored || !edit || edit.useUpstreamPrompt)) {
       const role = !edit ? context.roleDescription.trim() : '';
       outgoingPrompt += `\n出镜要求：只描绘本人一位角色，不出现其他人。${role ? `本人设定：${role}。` : ''}`;
     }
     if (companion && context) {
       if (!edit) outgoingPrompt = twoSelfPrompt(outgoingPrompt, companion.name, context.roleDescription);
-    } else if (!authored && (!explicitCast || edit)) {
+    } else if (!forceEmpty && !authored && (!explicitCast || edit)) {
       if (edit || scene) {
         try { clock = (await opts.clock?.()) ?? undefined; } catch {
           // 取不到当地时间只影响描述词，不让生图失败。
@@ -867,7 +914,7 @@ export function installPhotoProxy(
       }
     }
 
-    const portrait = Boolean(edit || companion || context?.cast === 'solo' || (context?.cast !== 'scene' && !scene && opts.hasTextCast?.()));
+    const portrait = !forceEmpty && Boolean(edit || companion || context?.cast === 'solo' || (context?.cast !== 'scene' && !scene && opts.hasTextCast?.()));
     const facts = portrait ? await opts.portraitFacts?.().catch(() => undefined) : undefined;
     const failures: string[] = [];
     const collages = new Map<boolean, Promise<ReferenceImage | undefined>>();
@@ -878,13 +925,13 @@ export function installPhotoProxy(
           // 每换一个模型都重新认一次形状，参考图也按那个形状截断。
           const attempt = shapeFor(edit, model);
           const generate = (refs: ReferenceImage[], finalPrompt?: string) => generateSelfieWithModel(
-            edit, attempt, model, body, prompt, original, log, refs, clock, finalPrompt, Boolean(companion), facts,
+            edit, attempt, model, body, prompt, original, log, refs, clock, finalPrompt, Boolean(companion), facts, opts.styles,
           );
           if (!companion || !context) {
-            const soloPrompt = context?.cast === 'solo' && !authored
+            const soloPrompt = !edit.useUpstreamPrompt && context?.cast === 'solo' && !authored
               ? `${renderImagePrompt(neutralCompanionScene(prompt), edit, clock)}\n出镜要求：只描绘本人一位角色，不出现其他人。`
               : undefined;
-            const result = await generate(references.slice(0, referenceLimit(attempt.shape)), authored ? outgoingPrompt : soloPrompt);
+            const result = await generate(references.slice(0, referenceLimit(attempt.shape)), authored || (edit.useUpstreamPrompt && context?.cast === 'solo') ? outgoingPrompt : soloPrompt);
             return jsonResponse({ data: [result] });
           }
           const primary = references[0]!;
@@ -914,8 +961,12 @@ export function installPhotoProxy(
           }
           return jsonResponse({ data: [result] });
         }
-        const outgoing: Record<string, unknown> = { ...body, prompt: portrait ? portraitDirection(outgoingPrompt, facts, false) : outgoingPrompt };
-        if (shapeFor(sceneInput, model).shape === 'grok') applyGrokShape(outgoing, (opts.quality ?? '').trim());
+        const directed = portrait ? portraitDirection(outgoingPrompt, facts, false) : outgoingPrompt;
+        const outgoing: Record<string, unknown> = { ...body, prompt: applyRegionalStyles(directed, opts.styles, portrait) };
+        const sceneShape = shapeFor(sceneInput, model).shape;
+        if (sceneShape === 'grok') applyGrokShape(outgoing, (opts.quality ?? '').trim());
+        else if (opts.report && typeof outgoing.size === 'string' && !isWxH(outgoing.size)) delete outgoing.size;
+        if (opts.report) logPrompt(log, `scene-report-${sceneShape}`, String(outgoing.prompt));
         applyCompat(outgoing, compat);
         const res = await replayWithModel(
           original, url, init ?? {}, outgoing, model,
@@ -934,7 +985,7 @@ export function installPhotoProxy(
         failures.push(`${model}：${why}`);
         if (edit) log.warn(`自拍模型 ${model} 失败：${why}`);
         // 普通空镜遇到网络错误仍交回上游；双人走完配置的模型链。
-        if (!edit && !companion) throw e;
+        if (!edit && !companion && !opts.report) throw e;
       }
     }
     const message = candidates.length > 1
@@ -943,13 +994,28 @@ export function installPhotoProxy(
     log.warn(`生图失败：${message}`);
     return jsonResponse({ error: { message } }, 502);
   };
-  globalThis.fetch = wrapper as typeof fetch;
-  return {
-    fetch: original,
-    uninstall: () => {
-      if (globalThis.fetch === wrapper) globalThis.fetch = original;
-    },
-  };
+  return wrapper;
+}
+
+/** 主动汇报和相册共用请求处理；这里只取图片字节，不写相册或事件。 */
+export async function generateReportPhoto(
+  prompt: string, opts: PhotoProxyOptions,
+  request: { api: string; key: string; size: string; timeoutMs: number },
+  transport: typeof fetch, log: SelfieLogger,
+): Promise<Uint8Array> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (request.key.trim()) headers.authorization = `Bearer ${request.key.trim()}`;
+  const timeout = AbortSignal.timeout(request.timeoutMs);
+  const res = await createPhotoFetch({ ...opts, report: true }, log, transport)(`${request.api.trim().replace(/\/+$/, '')}/images/generations`, {
+    method: 'POST', headers, signal: timeout,
+    body: JSON.stringify({ model: opts.models[0] || 'gpt-image-1', prompt, n: 1, response_format: 'b64_json', ...(request.size ? { size: request.size } : {}) }),
+  });
+  if (!res.ok) {
+    const detail = await peekError(res);
+    throw new Error(`汇报生图 HTTP ${res.status}${detail ? `：${detail}` : ''}`);
+  }
+  const result = parseImagePayload(await readJson(res, log));
+  return (await imageBytesOf(result, transport, request.timeoutMs)).bytes;
 }
 
 /** 兼容旧入口：只装自拍套壳，不做普通空镜的模型降级。 */
@@ -1213,14 +1279,19 @@ async function generateSelfieWithModel(
   finalPrompt?: string,
   companionPhoto = false,
   facts?: PortraitFacts,
+  styles?: PhotoProxyOptions['styles'],
 ): Promise<SelfieImage> {
   const api = opts.api.trim().replace(/\/+$/, '');
   if (!api) throw new Error('自拍生图接口没填（selfie_api / image_api）');
   if (!references.length) throw new Error('没有参考图：请在插件配置里上传 selfie_reference');
   const reference = references[0]!;
-  const base = finalPrompt ?? renderImagePrompt(originalPrompt, opts, clock);
+  const base = finalPrompt ?? (opts.useUpstreamPrompt ? originalPrompt : renderImagePrompt(originalPrompt, opts, clock));
+  const upstreamSolo = opts.useUpstreamPrompt && !companionPhoto;
   const identity = companionPhoto ? '' : '\n本人保留参考形象的脸型、五官、发型、发色和标志性特征。';
-  const prompt = portraitDirection(base + identity, facts ?? { clock });
+  // 上游在未识别宿主参考图时可能追加空镜句；加入自拍参考后只移除这句，不套新模板。
+  const body = upstreamSolo ? withoutEmptyCast(base).trim() : base;
+  const cast = upstreamSolo && !/只描绘本人一位角色/.test(body) ? '\n构图：本人单人自拍。' : '';
+  const prompt = applyRegionalStyles(portraitDirection(body + cast + identity, facts ?? { clock }), styles, true);
   logPrompt(log, `selfie-${shape.shape}`, prompt);
   const timeoutMs = opts.timeoutMs ?? 120_000;
   let size = opts.size.trim() || stringOf(upstreamBody.size) || '1024x1024';

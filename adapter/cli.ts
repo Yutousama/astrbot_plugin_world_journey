@@ -11,6 +11,7 @@ import { RawBridge } from './bridge.ts';
 import { readUpstreamInfo } from './contract.ts';
 import { runSimulation } from './sim.ts';
 import { startHeartbeatWatchdog, startServer } from './server.ts';
+import { startSidecarLogMaintenance } from './sidecar-log.ts';
 
 const VERSION = '1.0.2';
 
@@ -110,7 +111,9 @@ async function cmdServe(
   });
   bridge.log.info(`sidecar 已启动，管道 ${server.port}，上游 ${bridge.upstreamVersion}。`);
 
+  const stopLogMaintenance = startSidecarLogMaintenance(common.dataDir);
   await waitForSignal();
+  stopLogMaintenance();
   watchdog?.stop();
   await server.close();
   await bridge.stop();

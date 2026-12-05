@@ -586,8 +586,9 @@ test('RawBridge 配置 selfieEnabled 后，上游 album.shoot 真的走参考图
     assert.equal(bodies.length, 1);
     assert.match(bodies[0]!, /自拍/);
     assert.match(bodies[0]!, /参考图/);
-    // 桥接层把 raw 的当地时钟（兰州 08:00）带进模板，而不是本机时间。
-    assert.match(bodies[0]!, /时间：早晨（08:00）/);
+    // 穿衣说明仍读上游当地时钟，但不再渲染旧模板的时段行。
+    assert.match(bodies[0]!, /服装按拍摄条件（兰州，当地 08:00）/);
+    assert.doesNotMatch(bodies[0]!, /时间：早晨（08:00）/);
     assert.ok(bridge.events.lastSeq >= 1);
   } finally {
     await bridge.stop();
@@ -703,8 +704,8 @@ test('主动汇报配图和 /journey_photo 用同一套场景提示词，含画�
     const photoPrompt = bodies[0]!;
     const reportPrompt = bodies[1]!;
     // 两条路径都吃到「画面风格」—— 这正是修复前主动汇报配图缺失的东西。
-    assert.match(photoPrompt, /画风：动漫画风/);
-    assert.match(reportPrompt, /画风：动漫画风/);
+    assert.match(photoPrompt, /动漫画风：长沙/);
+    assert.match(reportPrompt, /动漫画风：长沙/);
     // 配图额外附上她此刻在做什么。
     assert.match(reportPrompt, /她此刻：武汉，当地 九点/);
     // 而且不写上游 photo 事件、不进相册。
@@ -1025,14 +1026,7 @@ test('默认模板在 TS 与 Python 两侧逐字一致（改一处必须改两�
   assert.equal(grab('LEGACY_SELFIE_PROMPT'), LEGACY_SELFIE_TEMPLATE);
 });
 
-/**
- * 端到端：`image_shape=grok` 时 `album.shoot` 发出去的请求体就是 xAI 的
- * `EditImageRequest`（见 https://docs.x.ai/openapi.json）。
- *
- * 这条的看点是**面板默认值已经落进了** `image_prompt_template`：形状专属的模板必须照样生效，
- * 否则 Grok 一直在吃通用模板里那串长负面清单，而没人能解释差在哪。
- */
-test('RawBridge：image_shape=grok 时参考图走 image 对象、模板换成编辑型默认', async () => {
+test('RawBridge：image_shape=grok 时参考图走 image 对象、正文来自上游', async () => {
   const dir = tempDir();
   const ref = refFile(dir);
   const capture = await startCapture();
@@ -1070,7 +1064,7 @@ test('RawBridge：image_shape=grok 时参考图走 image 对象、模板换成�
       '参考图必须是 image:{url} 对象');
     assert.ok(!('size' in sent.body));
     assert.ok(!('aspect_ratio' in sent.body), '单张参考图的比例跟随参考图');
-    assert.match(String(sent.body.prompt), /保持参考图中她本人的五官/);
+    assert.match(String(sent.body.prompt), /本人保留参考形象的脸型、五官/);
     assert.doesNotMatch(String(sent.body.prompt), /不要变成陌生人|没有文字、水印、边框/);
   } finally {
     await bridge.stop();
@@ -1393,6 +1387,8 @@ test('RawBridge：没开自拍时汇报配图出空镜，开了自拍才走参�
       imageModel: 'gpt-image-1',
       imageShape: 'openai',
       imageStyle: '动漫画风',
+      imageBackgroundStyle: '真实摄影',
+      imageCharacterStyle: '动漫画风',
       selfieEnabled: false,
     },
     wrapper: { offline: true },
@@ -1405,15 +1401,52 @@ test('RawBridge：没开自拍时汇报配图出空镜，开了自拍才走参�
     const sent = capture.seen[0]!;
     assert.equal(sent.url, '/v1/images/generations');
     assert.ok(!('image' in sent.body) && !('image_url' in sent.body));
-    assert.match(String(sent.body.prompt), /画面里没有人物/);
+    assert.match(String(sent.body.prompt), /背景画风：真实摄影/);
+    assert.doesNotMatch(String(sent.body.prompt), /动漫画风|人物画风/);
     assert.match(String(sent.body.prompt), /她此刻：在洱海边坐着吹风/);
+    assert.match(String(sent.body.prompt), /不出现人物/);
   } finally {
     await bridge.stop();
     await capture.close();
   }
 });
 
-test('统一模板：留空按形状取内置默认，用户写过的一律不动', async () => {
+test('RawBridge 汇报配图识别已会合旅伴，复用双图逻辑且不写相册事件', async () => {
+  const capture = await startCapture();
+  const dir = tempDir();
+  const configPath = join(dir, 'engine-config.json');
+  const ref = refFile(dir);
+  writeFileSync(configPath, JSON.stringify({ engine: {
+    homeCity: '大理', imageApi: capture.api, imageKey: 'k', imageModel: 'grok-imagine-image',
+    selfieEnabled: true, selfieReference: [ref], partnerReference: [ref], partnerReferenceCollage: false,
+    imageStyle: 'none', imageBackgroundStyle: '真实摄影', imageCharacterStyle: '动漫画风',
+  } }));
+  const bridge = new RawBridge({ dataDir: dir, configPath, now: () => new Date('2026-05-01T00:00:00.000Z') });
+  try {
+    await bridge.start();
+    const state = { pledge: { cityId: 'dali', arrivedAt: '2026-04-30T00:00:00Z', withPet: '安岁岁', inviteId: 'test-invite' } };
+    writeFileSync(join(dir, 'state.json'), JSON.stringify(state));
+    const seq = bridge.events.lastSeq;
+    const count = (await bridge.snapshot()).photos.length;
+    assert.ok(await bridge.reportImage('安岁岁一边吃酸笋煮鱼一边笑。'));
+    assert.equal(capture.seen.length, 1);
+    const body = capture.seen[0]!.body;
+    assert.equal((body.images as unknown[]).length, 2);
+    assert.match(String(body.prompt), /酸笋煮鱼/);
+    assert.match(String(body.prompt), /本人和安岁岁两位/);
+    assert.match(String(body.prompt), /背景画风：真实摄影/);
+    assert.match(String(body.prompt), /人物画风：动漫画风/);
+    assert.match(String(body.prompt), /不使用动漫描边或平涂/);
+    assert.doesNotMatch(String(body.prompt), /单人自拍|没有人物/);
+    assert.equal(bridge.events.lastSeq, seq);
+    assert.equal((await bridge.snapshot()).photos.length, count);
+  } finally {
+    await bridge.stop();
+    await capture.close();
+  }
+});
+
+test('RawBridge 单人自拍保留上游正文，忽略旧出镜模板', async () => {
   const capture = await startCapture();
   const dir = tempDir();
   const ref = refFile(dir);
@@ -1443,16 +1476,14 @@ test('统一模板：留空按形状取内置默认，用户写过的一律不�
   };
 
   try {
-    // 统一模板留空 + 通用形状 → 通用内置默认。
     const generic = await run({ imageShape: 'openai' });
-    assert.match(generic, /参考图是大肥鱼的长相参考/);
-    // 统一模板留空 + grok → 编辑型内置默认（先说要改什么、再锁身份）。
     const edited = await run({ imageShape: 'grok', imageModel: 'grok-imagine-image' });
-    assert.match(edited, /保持参考图中大肥鱼的五官/);
-    assert.doesNotMatch(edited, /不要变成陌生人/);
-    // 用户写过统一模板 → 两种形状都不替换他的内容。
-    const mine = await run({ imageShape: 'openai', imagePromptTemplate: '只画大肥鱼举着一瓶汽水。背景：{scene}' });
-    assert.match(mine, /只画大肥鱼举着一瓶汽水/);
+    const mine = await run({ imageShape: 'openai', imagePromptTemplate: '只画大肥鱼举着一瓶汽水。背景：{scene}', selfiePrompt: '旧自拍模板' });
+    for (const result of [generic, edited, mine]) {
+      assert.match(result, /动漫画风/);
+      assert.match(result, /本人保留参考形象的脸型、五官/);
+      assert.doesNotMatch(result, /只画大肥鱼举着一瓶汽水|旧自拍模板|保持参考图中/);
+    }
   } finally {
     await capture.close();
   }

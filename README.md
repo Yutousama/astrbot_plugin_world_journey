@@ -1,7 +1,7 @@
-﻿# 大肥鱼环游世界 · AstrBot 套壳（开发仓库）
+# 大肥鱼环游世界 · AstrBot 套壳（开发仓库）
 
 插件发布仓库：<https://github.com/Yutousama/astrbot_plugin_world_journey_release>
-插件作者：**yutou**
+插件作者：**yutou** · 插件版本：**v1.0.11**
 
 本仓库是**开发仓库**，维护：
 
@@ -9,7 +9,7 @@
 raw/          上游 coopani-world-journey 源码（只读基线，当前 1.12.18）
 adapter/      TypeScript 套壳：宿主、配置、事件、媒体、提示词、生图提示词、HTTP、模拟
 scripts/      构建、部署、npm 源码更新、校验
-test/         92 项 TS 测试 + test/python 的归属/会话/工具单测
+test/         TypeScript 回归测试 + test/python 的归属/会话/工具/存储单测
 docs/         架构与上游更新文档（本地目录，.gitignore 排除，不提交到本仓库）
 plugin/       本地构建/联调目录（.gitignore 排除，不提交到本仓库）
 ```
@@ -53,7 +53,7 @@ git status
 ## 开发
 
 ```bash
-npm run check          # typecheck + 92 项测试 + upstream hash/契约
+npm run check          # 类型检查 + TypeScript 回归 + 上游 hash/契约
 npm run sim -- --days 7 --speed 24 --seed 42 --data ./data/sim --offline
 npm run status -- --data ./data/sim --offline
 npm run prompt -- --data ./data/sim --offline
@@ -162,7 +162,10 @@ SWC/WASM loader，`raw/` 仍是磁盘上的 TS，热更新不受影响）。具�
 - `engine/events.jsonl`：事件流
 - `engine-config.json`：AstrBot 配置映射结果
 - `plugin_state.json`：last_seq / last_umo / last_umo_owner / event_log_id / owner_profile（所属 AstrBot 配置文件）
-- `logs/sidecar.log`：sidecar 日志
+- `engine/logs/sidecar.log`：引擎主日志；`logs/sidecar.log`：Python 收集的 sidecar 标准错误
+
+插件启动后及主机本地时间每天 04:00 维护日志和缓存：清理超过 72 小时的诊断日志、
+未被当前配置引用的参考图压缩缓存和插件自身的配置/状态写入临时文件。不会清理外置档案、相册、原图或事件流水。
 
 `memory_dir` 留空时日记/记忆在 `engine/diary`；填同步盘则跟人走，`state.json` 仍只在本机。
 

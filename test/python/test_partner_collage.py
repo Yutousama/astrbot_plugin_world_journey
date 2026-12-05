@@ -34,12 +34,37 @@ def invoke(payload: dict) -> subprocess.CompletedProcess:
 
 
 class TestPartnerConfig(unittest.TestCase):
+    def test_split_styles_replace_legacy_global_style(self) -> None:
+        engine = build_engine_config({"image_style": "旧整图动漫"})["engine"]
+        self.assertEqual(engine["imageStyle"], "none")
+        self.assertEqual(engine["imageBackgroundStyle"], "真实摄影")
+        self.assertEqual(engine["imageCharacterStyle"], "动漫画风")
+        engine = build_engine_config({"image_background_style": "水彩", "image_character_style": "none"})["engine"]
+        self.assertEqual(engine["imageBackgroundStyle"], "水彩")
+        self.assertEqual(engine["imageCharacterStyle"], "none")
+
     def test_schema_and_engine_default(self) -> None:
         schema = json.loads((PLUGIN / "_conf_schema.json").read_text(encoding="utf-8"))
         self.assertEqual(schema["partner_reference"]["type"], "file")
         self.assertEqual(schema["partner_reference"]["default"], [])
         self.assertIs(schema["partner_reference_collage"]["default"], True)
         self.assertIs(build_engine_config({})["engine"]["partnerReferenceCollage"], True)
+
+    def test_retired_templates_are_hidden_preserved_and_not_forwarded(self) -> None:
+        schema = json.loads((PLUGIN / "_conf_schema.json").read_text(encoding="utf-8"))
+        config = {
+            "image_prompt_template": "旧单人自定义",
+            "image_prompt_scene_template": "旧空镜自定义",
+            "image_prompt_for_scene": False,
+            "selfie_prompt": "旧自拍自定义",
+        }
+        original = config.copy()
+        for key in config:
+            self.assertIs(schema[key]["invisible"], True)
+        engine = build_engine_config(config)["engine"]
+        self.assertEqual(config, original)
+        for key in ("imagePromptTemplate", "imagePromptSceneTemplate", "imagePromptForScene", "selfiePrompt"):
+            self.assertNotIn(key, engine)
 
     def test_upload_paths_resolve_in_order_and_collage_can_be_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
