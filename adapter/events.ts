@@ -1,7 +1,7 @@
 /**
  * 事件日志 —— 上游 `pushEvent` 的本地落点。
  *
- * 上游事件带的是 `senderKey`；这里统一成 `{seq,type,key,text,trigger,ts,photo?}`，
+ * 上游事件带的是 `senderKey`；这里统一事件格式，保留可选照片与场景元数据，
  * 写 `events.jsonl` 供 Python 插件轮询。`eventLogId` 用来识别「事件日志被删/重建」，
  * 避免插件拿着旧 seq 永久忽略新事件。
  */
@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { PhotoRef } from './media.ts';
 
 export type TriggerMode = 'flush' | 'debounce';
+export type PhotoOrigin = 'automatic' | 'manual';
 
 export interface EventPhoto extends PhotoRef {
   readonly title?: string;
@@ -24,6 +25,9 @@ export interface EventRecord {
   readonly trigger: TriggerMode;
   readonly ts: string;
   readonly photo?: EventPhoto;
+  readonly sceneKey?: string;
+  readonly sceneTs?: string;
+  readonly photoOrigin?: PhotoOrigin;
 }
 
 interface MetaFile {

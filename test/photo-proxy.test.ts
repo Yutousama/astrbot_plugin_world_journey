@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { installPhotoProxy, type PhotoProxyOptions } from '../adapter/selfie.ts';
 import type { CompanionPhotoContext } from '../adapter/companion-photo.ts';
 import { RawBridge } from '../adapter/bridge.ts';
+import { startServer } from '../adapter/server.ts';
 import { tempDir } from './helpers.ts';
 
 // 1x1 PNG，够让文件头 sniff 出 image/png。
@@ -340,10 +343,86 @@ test('RawBridge 从 imageModels 读列表，上游 album.shoot 真的自动降�
     const result = await ui.invoke('album', 'shoot', []) as { ok?: boolean; reason?: string };
     assert.equal(result.ok, true, result.reason);
     assert.deepEqual(seen, ['bad-model', 'good-model']);
-    assert.ok(bridge.events.lastSeq >= 1);
+    const photo = bridge.events.recent().find((event) => event.type === 'journey.photo');
+    assert.equal(photo?.photoOrigin, 'manual');
+    assert.equal(photo?.sceneKey, undefined);
+    assert.deepEqual(bridge.automaticPhotoSceneKeys, []);
   } finally {
     await bridge.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('上游景点活动与自动照同键，HTTP 仅在自动照生成期间报告该键', async () => {
+  let markRequest!: () => void;
+  let release!: () => void;
+  const requested = new Promise<void>((resolve) => { markRequest = resolve; });
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const imageServer = createServer(async (req, res) => {
+    for await (const _ of req) { /* 读完图像请求 */ }
+    markRequest();
+    await hold;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(jsonText({ data: [{ b64_json: PNG_B64 }] }));
+  });
+  await new Promise<void>((resolve) => imageServer.listen(0, '127.0.0.1', resolve));
+  const address = imageServer.address();
+  assert.ok(address && typeof address === 'object');
+  const dir = tempDir();
+  const configPath = join(dir, 'engine-config.json');
+  writeFileSync(configPath, jsonText({ engine: {
+    imageApi: `http://127.0.0.1:${address.port}/v1`, imageKey: 'test-key', imageModel: 'test-model', imageDirector: 'template',
+  } }), 'utf8');
+  const now = new Date('2026-05-01T01:30:00.000Z');
+  const bridge = new RawBridge({ dataDir: dir, configPath, now: () => now });
+  let sidecar: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    await bridge.start();
+    sidecar = await startServer({ bridge, token: 'test', port: 0, announce: false });
+    const getEvents = async () => {
+      const response = await fetch(`http://127.0.0.1:${sidecar?.port}/api/events`, { headers: { authorization: 'Bearer test' } });
+      return await response.json() as { events: ReturnType<typeof bridge.events.recent>; automaticPhotoSceneKeys: string[] };
+    };
+    const world = bridge.rawWorld as unknown as {
+      st: Record<string, unknown>;
+      plan: Record<string, unknown>;
+      advanceBeats: (when: Date, city: Record<string, unknown>, hour: number, dateKey: string) => Promise<void>;
+    };
+    const { cityById } = await import(pathToFileURL(join(bridge.rawDir, 'src', 'geo', 'cities.ts')).href) as {
+      cityById: (id: string) => Record<string, unknown> | null;
+    };
+    const city = cityById('lanzhou');
+    assert.ok(city);
+    world.st = { ...world.st, phase: 'staying', hereId: city.id, lastBeatKey: '' };
+    world.plan = { dateKey: '2026-05-01', beats: [{ kind: 'activity', at: 9.5, what: '正文与景点名称完全不同', spot: '测试景点' }], weather: null };
+    await world.advanceBeats(now, city, 9.5, '2026-05-01');
+    assert.equal(await Promise.race([requested.then(() => 'started'), delay(5000, 'timeout', { ref: false })]), 'started');
+    const pending = await getEvents();
+    const report = pending.events.find((event) => event.type === 'journey.beat');
+    assert.ok(report?.sceneKey);
+    assert.match(report.sceneKey, /测试景点/);
+    assert.match(report.text, /正文与景点名称完全不同/);
+    assert.deepEqual(pending.automaticPhotoSceneKeys, [report.sceneKey]);
+    assert.equal(pending.events.some((event) => event.type === 'journey.photo'), false);
+    world.st.hereId = 'another-city';
+    release!();
+    let completed = await getEvents();
+    for (let i = 0; completed.automaticPhotoSceneKeys.length && i < 80; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      completed = await getEvents();
+    }
+    const photo = completed.events.find((event) => event.type === 'journey.photo');
+    assert.equal(photo?.photoOrigin, 'automatic');
+    assert.equal(photo?.sceneKey, report.sceneKey);
+    assert.equal(report.sceneTs, report.ts);
+    assert.equal(photo?.sceneTs, report.sceneTs);
+    assert.ok(photo?.photo?.file);
+    assert.deepEqual(completed.automaticPhotoSceneKeys, []);
+  } finally {
+    release!();
+    await sidecar?.close();
+    await bridge.stop();
+    await new Promise<void>((resolve) => imageServer.close(() => resolve()));
   }
 });
 

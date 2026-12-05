@@ -1,0 +1,132 @@
+"""主动图优先级回归：不连接真实生图或聊天服务。"""
+from __future__ import annotations
+
+import logging
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
+from astrbot_plugin_world_journey import event_pump  # noqa: E402
+
+
+def report(**fields):
+    return {"seq": 10, "type": "journey.beat", "text": "活动汇报", "sceneKey": "scene-a",
+            "ts": "2026-12-05T01:41:57Z", **fields}
+
+
+def auto(**fields):
+    return {"seq": 11, "type": "journey.photo", "text": "自动照", "sceneKey": "scene-a",
+            "ts": "2026-12-05T01:42:39Z", "photoOrigin": "automatic", "photo": {"file": "auto.png"},
+            **fields}
+
+
+class EventPumpImageTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.events = []
+        self.inflight = []
+        self.deliver = AsyncMock(side_effect=lambda target, text, image: bool(image))
+        self.factory = AsyncMock(return_value=(b"report", ""))
+        self.bridge = AsyncMock()
+        self.bridge.media.return_value = b"auto"
+        self.bridge.events.side_effect = lambda after, limit: {
+            "events": [item for item in self.events if item["seq"] > after],
+            "eventLogId": "log", "automaticPhotoSceneKeys": self.inflight,
+        }
+        self.target = "session"
+        self.state = {"event_log_id": "log", "last_seq": 9}
+        self.pump = event_pump.EventPump(
+            bridge=self.bridge, state=self.state, save_state=lambda: None,
+            log=logging.getLogger(__name__), enabled=True, debounce_seconds=0,
+            target="", fallback_umo=lambda: self.target, deliver=self.deliver, image_factory=self.factory,
+        )
+
+    async def test_ready_auto_behind_report(self):
+        self.events = [report(trigger="debounce"), auto(trigger="debounce")]
+        await self.pump._tick()  # 报告进入防抖队列
+        await self.pump._tick()  # 到期：只发汇报文字
+        self.assertEqual(self.state["last_seq"], 10)
+        self.deliver.assert_awaited_once_with("session", "活动汇报", None)
+        await self.pump._tick()  # 自动照进入防抖队列
+        await self.pump._tick()  # 到期：正常发图
+        self.assertEqual(self.state["last_seq"], 11)
+        self.deliver.assert_awaited_with("session", "自动照", b"auto")
+        self.factory.assert_not_awaited()
+
+    async def test_auto_in_flight_finishes_while_waiting(self):
+        self.inflight = ["scene-a"]
+
+        def complete(after, limit):
+            if self.bridge.events.await_count == 2:
+                self.events = [auto()]
+                self.inflight = []
+            return {"eventLogId": "log", "events": self.events, "automaticPhotoSceneKeys": self.inflight}
+
+        self.bridge.events.side_effect = complete
+        with patch.object(event_pump, "AUTO_PHOTO_POLL_SECONDS", 0.02):
+            await self.pump._send_event(report())
+        self.factory.assert_not_awaited()
+        self.deliver.assert_awaited_once_with("session", "活动汇报", None)
+
+    async def test_inflight_failure_falls_back_without_waiting_full_window(self):
+        self.bridge.events.side_effect = [
+            {"eventLogId": "log", "events": [], "automaticPhotoSceneKeys": ["scene-a"]},
+            {"eventLogId": "log", "events": [], "automaticPhotoSceneKeys": []},
+            {"eventLogId": "log", "events": [], "automaticPhotoSceneKeys": []},
+        ]
+        with patch.object(event_pump, "AUTO_PHOTO_POLL_SECONDS", 0.02):
+            await self.pump._send_event(report())
+        self.factory.assert_awaited_once()
+        self.deliver.assert_awaited_once_with("session", "活动汇报", b"report")
+
+    async def test_inflight_timeout_falls_back_then_hides_late_auto(self):
+        self.inflight = ["scene-a"]
+        with patch.object(event_pump, "AUTO_PHOTO_WAIT_SECONDS", 0):
+            await self.pump._send_event(report())
+        self.factory.assert_awaited_once()
+        await self.pump._send_event(auto(ts="2026-12-05T01:46:39Z", sceneTs="2026-12-05T01:41:57Z"))
+        self.deliver.assert_awaited_once_with("session", "活动汇报", b"report")
+        await self.pump._send_event(auto(photoOrigin="manual"))
+        self.deliver.assert_awaited_with("session", "自动照", b"auto")
+
+    async def test_auto_finishes_during_report_generation(self):
+        def generate(event):
+            self.events = [auto()]
+            return b"report", ""
+
+        self.factory.side_effect = generate
+        await self.pump._send_event(report())
+        self.factory.assert_awaited_once()
+        self.deliver.assert_awaited_once_with("session", "活动汇报", None)
+
+    async def test_failed_auto_and_unreadable_attachment_fall_back(self):
+        self.events = [auto()]
+        self.bridge.media.side_effect = RuntimeError("missing")
+        await self.pump._send_event(report())
+        self.deliver.assert_awaited_once_with("session", "活动汇报", b"report")
+
+    async def test_previously_delivered_auto_only_matches_same_target_and_window(self):
+        await self.pump._send_event(auto(seq=8))
+        await self.pump._send_event(report())
+        self.deliver.assert_awaited_with("session", "活动汇报", None)
+        self.factory.assert_not_awaited()
+        await self.pump._send_event(report(ts="2026-12-05T01:50:00Z"))
+        self.deliver.assert_awaited_with("session", "活动汇报", b"report")
+        self.target = "another"
+        await self.pump._send_event(report())
+        self.deliver.assert_awaited_with("another", "活动汇报", b"report")
+
+    async def test_manual_unknown_and_other_scene_never_block_report(self):
+        self.events = [auto(photoOrigin="manual"), auto(seq=12, photoOrigin=None), auto(seq=13, sceneKey="other")]
+        await self.pump._send_event(report())
+        self.factory.assert_awaited_once()
+        self.deliver.assert_awaited_once_with("session", "活动汇报", b"report")
+
+    async def test_unconfirmed_delivery_does_not_block_automatic(self):
+        self.deliver.side_effect = None
+        self.deliver.return_value = False
+        await self.pump._send_event(report())
+        await self.pump._send_event(auto())
+        self.deliver.assert_awaited_with("session", "自动照", b"auto")
+        self.assertEqual(self.deliver.await_count, 2)

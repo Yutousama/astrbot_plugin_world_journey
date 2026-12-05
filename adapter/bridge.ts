@@ -21,6 +21,7 @@ import {
 } from './contract.ts';
 import { EventLog, type EventRecord } from './events.ts';
 import { RawHost, SILENT_LOGGER, withHostFallback, type Logger } from './host.ts';
+import { PhotoEventTracker } from './photo-events.ts';
 import { LocalMediaStore } from './media.ts';
 import { buildPrompt, sanitizePlatformText } from './prompt.ts';
 import {
@@ -151,6 +152,7 @@ export class RawBridge {
   readonly botName: string;
   private readonly opts: RawBridgeOptions;
   private readonly photoContext = new AsyncLocalStorage<CompanionPhotoContext>();
+  private photoEvents: PhotoEventTracker | null = null;
   private raw: RawModule | null = null;
   private world: JourneyWorldType | null = null;
   private cfg: JourneyConfigSection | null = null;
@@ -208,7 +210,10 @@ export class RawBridge {
       nowPlaying: this.opts.nowPlaying ?? (() => readLocalNowPlaying(this.dataDir)),
     });
     assertRawWorldShape(this.world);
-    await this.world.start(withHostFallback(this.host));
+    const photoEvents = new PhotoEventTracker();
+    this.photoEvents = photoEvents;
+    photoEvents.observe(this.world);
+    await this.world.start(withHostFallback(this.host, (type, key, ts) => photoEvents.metadata(type, key, ts)));
     const ui = this.world.webUi() as unknown as RawWebUi;
     assertWebUiShape(ui);
     assertToolNames(this.world.tools());
@@ -221,6 +226,7 @@ export class RawBridge {
     this.uninstallSelfie = null;
     this.proxyFetch = globalThis.fetch;
     const world = this.world;
+    this.photoEvents = null;
     this.world = null;
     this.raw = null;
     this.cfg = null;
@@ -258,6 +264,10 @@ export class RawBridge {
 
   get eventLogId(): string {
     return this.events.eventLogId;
+  }
+
+  get automaticPhotoSceneKeys(): string[] {
+    return this.photoEvents?.automaticPhotoSceneKeys ?? [];
   }
 
   /** 文件 mtime 变了就合并进活配置；返回是否变了。 */

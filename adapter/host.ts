@@ -8,6 +8,7 @@
 import { EventLog, type EventPhoto, type EventRecord, type TriggerMode } from './events.ts';
 import { LocalMediaStore } from './media.ts';
 import { createSidecarLogWriter } from './sidecar-log.ts';
+import type { EventSceneMetadata } from './photo-events.ts';
 
 export interface Logger {
   info(msg: string): void;
@@ -95,6 +96,7 @@ export class RawHost {
   async pushEvent(
     event: RawEvent,
     opts?: { readonly trigger?: TriggerMode },
+    sceneMetadata?: (type: string, key: string, ts: string) => EventSceneMetadata | undefined,
   ): Promise<{ readonly blobs?: { readonly handle: string }[] }> {
     const blobs = Array.isArray(event.blobs) ? event.blobs : [];
     const refs: EventPhoto[] = [];
@@ -111,12 +113,14 @@ export class RawHost {
     const key = typeof event.senderKey === 'string' && event.senderKey
       ? event.senderKey
       : `${type}-${Date.now().toString(36)}`;
+    const ts = typeof event.ts === 'string' ? event.ts : new Date().toISOString();
     const stored = this.events.append({
       type,
       key,
       text: typeof event.text === 'string' ? event.text : '',
       trigger: opts?.trigger === 'debounce' ? 'debounce' : 'flush',
-      ts: typeof event.ts === 'string' ? event.ts : new Date().toISOString(),
+      ts,
+      ...sceneMetadata?.(type, key, ts),
       ...(refs[0] ? { photo: refs[0] } : {}),
     });
     this.onEvent?.(stored);
@@ -128,9 +132,15 @@ export class RawHost {
  * 给上游 host 加一层兜底：上游若新增 `host.xxx` 调用，返回 no-op 并告警，
  * 而不是直接 TypeError。已知的 log/pushEvent 正常走。
  */
-export function withHostFallback(host: RawHost): RawHost {
+export function withHostFallback(
+  host: RawHost,
+  sceneMetadata?: (type: string, key: string, ts: string) => EventSceneMetadata | undefined,
+): RawHost {
   return new Proxy(host, {
     get(target, prop, receiver) {
+      if (prop === 'pushEvent' && sceneMetadata) {
+        return (event: RawEvent, opts?: { readonly trigger?: TriggerMode }) => target.pushEvent(event, opts, sceneMetadata);
+      }
       if (prop in target) return Reflect.get(target, prop, receiver);
       if (typeof prop === 'symbol') return undefined;
       target.log.warn(`上游调用了未实现的 host.${String(prop)}，已用 no-op 兜底；可能需要更新 adapter/host.ts。`);

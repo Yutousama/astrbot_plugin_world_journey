@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { EventLog } from '../adapter/events.ts';
 import { LocalMediaStore } from '../adapter/media.ts';
 import { RawHost, withHostFallback } from '../adapter/host.ts';
+import { PhotoEventTracker } from '../adapter/photo-events.ts';
 import { tempDir } from './helpers.ts';
 
 const PNG = new Uint8Array(Buffer.from(
@@ -60,4 +61,46 @@ test('host 未知成员用 no-op 兜底而不是崩溃', () => {
   assert.equal(typeof proxied.log, 'object');
   assert.equal(typeof proxied.pushEvent, 'function');
   assert.equal(typeof proxied.someNewUpstreamMethod, 'function');
+});
+
+test('路程节点只关联本次捕获，失败和异步并发不会污染在途状态', async () => {
+  const tracker = new PhotoEventTracker();
+  const date = '2026-05-01';
+  const ts = `${date}T00:00:00.000Z`;
+  const city = { id: 'dali' };
+  const noOffer = () => '';
+  const world = {
+    autoPhotoOfferLine: (_city: typeof city, _hour: number, _date: string, _spot: string, _weather: null, _road: boolean) => noOffer(),
+    async push(type: string, key: string) { return tracker.metadata(type, key, ts); },
+    async maybePhoto(_city: typeof city, _hour: number, _date: string, _spot: string, _weather: null, _replace: boolean, _road: boolean) {
+      return await Promise.resolve(tracker.metadata('journey.photo', 'photo-road', ts));
+    },
+    async roadBeats(key: string, after: () => Promise<unknown>) {
+      this.autoPhotoOfferLine(city, 8, date, '', null, true);
+      const report = await this.push('journey.road', key);
+      return { report, photo: await after() };
+    },
+  };
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const original = world.maybePhoto;
+  world.maybePhoto = async function (...args: Parameters<typeof original>) {
+    if (!args[5] && args[0] === city) {
+      await pending;
+      throw new Error('受控失败');
+    }
+    return original.apply(this, args);
+  };
+  tracker.observe(world);
+  const road = world.roadBeats('road-first|p50', () => world.maybePhoto(city, 8, date, '', null, false, true));
+  await Promise.resolve();
+  const [activeKey] = tracker.automaticPhotoSceneKeys;
+  assert.match(activeKey, /road-first/);
+  const unrelated = await world.roadBeats('road-second|p50', () => world.maybePhoto(city, 8, date, '', null, true, true));
+  assert.notEqual(unrelated.report?.sceneKey, activeKey);
+  assert.deepEqual(unrelated.photo, { photoOrigin: 'manual' });
+  assert.deepEqual(tracker.automaticPhotoSceneKeys, [activeKey]);
+  release();
+  await assert.rejects(road, /受控失败/);
+  assert.deepEqual(tracker.automaticPhotoSceneKeys, []);
 });

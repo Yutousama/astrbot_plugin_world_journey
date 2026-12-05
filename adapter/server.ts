@@ -128,6 +128,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, opts: ServerOpt
     const cursor = Number.isFinite(after) ? after : 0;
     json(res, 200, {
       events: opts.bridge.events.after(cursor, limit),
+      automaticPhotoSceneKeys: opts.bridge.automaticPhotoSceneKeys,
       lastSeq: opts.bridge.lastSeq,
       eventLogId: opts.bridge.eventLogId,
     });
