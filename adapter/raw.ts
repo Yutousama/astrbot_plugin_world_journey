@@ -3,7 +3,7 @@
  *
  * 注意这里**不是静态 import**：安装后的插件把上游源码放在 `plugin/raw/`，通过
  * `JOURNEY_RAW_DIR` 指向它；更新源码后只要重启 sidecar，不需要重新打包 adapter。
- * 跑 TS 的能力由 Node 自带 flag 或随包的 `engine/amaro` 提供（见 bridge.py）。
+ * 生产和更新预检均由随包的 tsx/esbuild 转译（见 bridge.py）。
  *
  * 类型只描述套壳用到的公开面，**刻意不 import raw/src/*.ts**：raw 是只读上游，
  * 它自己的类型严格度不该挡住我们的 typecheck（0.5.26 里就有一处上游的 strict 报错）。

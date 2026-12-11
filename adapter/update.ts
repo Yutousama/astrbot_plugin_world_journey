@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
-  cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
+  cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -87,27 +87,30 @@ async function main(): Promise<void> {
     return;
   }
 
-  const workRoot = join(parent, `.${base}.update-${resolvedVersion}`);
-  const tarballPath = join(workRoot, `${pkg}-${resolvedVersion}.tgz`);
+  const workRoot = mkdtempSync(join(parent, `.${base}.update-`));
+  const tarballPath = join(workRoot, 'upstream.tgz');
   const extractDir = join(workRoot, 'extract');
   const stageDir = join(workRoot, 'package');
-  rmSync(workRoot, { recursive: true, force: true });
-  mkdirSync(extractDir, { recursive: true });
+  try {
+    mkdirSync(extractDir, { recursive: true });
+    const tarball = Buffer.from(await fetchBytes(dist.tarball));
+    verifyIntegrity(tarball, dist);
+    writeFileSync(tarballPath, tarball);
 
-  const tarball = Buffer.from(await fetchBytes(dist.tarball));
-  verifyIntegrity(tarball, dist);
-  writeFileSync(tarballPath, tarball);
-
-  const extracted = spawnSync('tar', ['-xzf', tarballPath, '-C', extractDir], {
-    encoding: 'utf8',
-  });
-  if (extracted.status !== 0) {
-    throw new UpdateError(`解压失败（需要系统 tar）：${String(extracted.stderr || extracted.stdout || '').trim().slice(0, 300)}`);
+    const extracted = spawnSync('tar', ['-xzf', tarballPath, '-C', extractDir], {
+      encoding: 'utf8',
+    });
+    if (extracted.status !== 0) {
+      throw new UpdateError(`解压失败（需要系统 tar）：${String(extracted.stderr || extracted.stdout || '').trim().slice(0, 300)}`);
+    }
+    const packageRoot = join(extractDir, 'package');
+    if (!existsSync(packageRoot)) throw new UpdateError('npm 包里没有 package/ 目录');
+    cpSync(packageRoot, stageDir, { recursive: true });
+    validateStage(stageDir);
+  } catch (error) {
+    rmSync(workRoot, { recursive: true, force: true });
+    throw error;
   }
-  const packageRoot = join(extractDir, 'package');
-  if (!existsSync(packageRoot)) throw new UpdateError('npm 包里没有 package/ 目录');
-  cpSync(packageRoot, stageDir, { recursive: true });
-  validateStage(stageDir);
 
   let backup: string | null = null;
   let installed = false;

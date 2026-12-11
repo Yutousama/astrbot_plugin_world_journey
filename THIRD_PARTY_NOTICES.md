@@ -9,13 +9,16 @@
   不修改上游逻辑；发布包把上游源码放在 `raw/`，由 sidecar 在运行时动态加载。
   感谢原项目提供的旅行引擎。
 
-## amaro（TypeScript 转换器，随插件发布）
+## tsx / esbuild（sidecar TypeScript 转换器）
+
+- [tsx](https://github.com/privatenumber/tsx) 与 [esbuild](https://github.com/evanw/esbuild) 均采用 MIT 许可。
+- 许可全文随包放在 `engine/node_modules/tsx/LICENSE` 和 `engine/node_modules/esbuild/LICENSE.md`。后者也涵盖 `engine/tsx-bin/` 下的 esbuild 平台二进制。
+
+## amaro（保留的旧版转换器产物）
 
 - 项目：<https://github.com/nodejs/amaro>
 - 许可：MIT（`engine/amaro/LICENSE-amaro.md`）
-- 说明：Node 26 起移除了 `--experimental-transform-types`，插件改用 amaro 在
-  `import` 上游 `.ts` 时现场转换。它是 Node.js 官方仓库的 TS 解析/转换包装，
-  内核为 SWC 编译成的 WebAssembly，纯 JS+WASM，没有原生二进制。
+- 说明：旧版构建曾用 amaro 转换上游 TypeScript。本次保留原产物，sidecar 统一使用 tsx/esbuild。amaro 内核为 SWC 编译成的 WebAssembly。
 - amaro 的 `dist/` 里同时打包了 SWC 的 WebAssembly 产物，遵循 Apache-2.0
   （见 `engine/amaro/LICENSE`，Copyright 2024 SWC contributors）。
 

@@ -31,13 +31,13 @@ plugin/       本地构建/联调目录（.gitignore 排除，不提交到本仓
 
 ## 本地准备
 
-需要 Node **22.7+**。22.7–25.x 用 Node 自带的 `--experimental-transform-types` 跑上游 TS；
-**Node 26 起该 flag 被移除**，插件会自动改用随包发布的 `engine/amaro` 转换器，不需要你配置。
+需要 Node **22.7+**（推荐 24 LTS）。插件随包提供 tsx/esbuild，支持 Windows、Linux、macOS 的 x64 和 arm64。
 
 ```bash
 git clone https://github.com/Yutousama/astrbot_plugin_world_journey_release.git \
   plugin/astrbot_plugin_world_journey
-npm install
+npm ci
+npm run prepare:loader   # 联网校验并缓存六平台转换器，随后可离线构建
 npm run check
 npm run test:py       # profile_scope 归属判断单测（Python 3.10+，不依赖 AstrBot）
 npm run build
@@ -68,6 +68,7 @@ npm run prompt -- --data ./data/sim --offline
 
 - 把 `raw/` 复制到 `plugin/astrbot_plugin_world_journey/raw/`；
 - 用 esbuild 生成 `engine/sidecar.mjs` 和 `engine/update.mjs`；
+- 打包锁定版本的 tsx/esbuild，并为六个平台准备对应的二进制；
 - 写入 `engine/upstream.json`；
 - 校验 `raw/` 构建前后 hash 未变。
 
@@ -92,7 +93,7 @@ git push
 /journey_update 0.5.25     # 更新到指定版本
 ```
 
-更新器会校验 npm `dist.integrity`，替换发布仓库的 `plugin/raw/`，失败自动回滚。
+更新器先校验 npm `dist.integrity`，再用当前 sidecar 的加载器预检候选模块。预检通过才停止旧 sidecar 并替换运行目录，切换失败时恢复旧引擎。
 
 ### 在开发仓库里
 
@@ -138,11 +139,7 @@ main.py / bridge.py      AstrBot 命令、工具、提示词、主动消息、si
 指令时才动 `main.py`（现有三条：`/journey_eat`、`/journey_signpost`、`/journey_mates`）。
 `settings`（生图设置）那一页是 Coopani 专属，套壳不接——AstrBot 有自己的配置表单与热重载。
 
-安装后的 sidecar 用 Node 直接运行 `plugin/raw/src/*.ts`，所以更新源码只要替换 raw 目录 +
-重启 sidecar，不用重新编译 adapter。跑 TS 的能力有两种来源：Node 22.7–25.x 用
-`--experimental-transform-types`；Node 26+ 用随包发布的 `engine/amaro`（`--import` 一个
-SWC/WASM loader，`raw/` 仍是磁盘上的 TS，热更新不受影响）。具体走哪条由 `bridge.py` 的
-能力探针决定。
+sidecar 用随包的 tsx/esbuild 动态转换并加载上游 TypeScript，沿用 Coopanion 的转译方式。更新上游只需替换运行时源码并重启 sidecar。
 
 ## 插件使用
 
@@ -171,7 +168,7 @@ SWC/WASM loader，`raw/` 仍是磁盘上的 TS，热更新不受影响）。具�
 
 ## 已知限制
 
-- 需要 Node 22.7+（22.7–25.x 原生转换；26+ 自动走内置 `engine/amaro`）；没有 Node 时插件会明确报错（可配 `node_path`）。
+- 需要 Node 22.7+（由随包的 tsx/esbuild 提供 TypeScript 转换）；没有 Node 时插件会明确报错（可配 `node_path`）。
 - 主动消息默认关闭；需要配置 `event_target` 或先和机器人说话，再打开。
 - **AstrBot 多配置文件**：一个 AstrBot 进程只跑一个旅行，只归属一份配置文件（`event_target` 所在配置，
   或 `bound_profile` 指定）；其它配置文件不注入、不响应、不主动发消息。两个配置都要独立旅行请开两个实例。

@@ -1,13 +1,14 @@
 /**
  * adapter CLI。
  *
- * 生产入口只有 `serve`（Python 插件 spawn）；`status/prompt/sim` 是开发/回归用。
+ * Python 插件用 `serve` 启动，用 `preflight` 检查候选上游。
  * 不提供 HTML 面板：AstrBot 是界面。
  */
 import { parseArgs } from 'node:util';
 import { resolve, join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { RawBridge } from './bridge.ts';
+import { loadRaw } from './raw.ts';
 import { readUpstreamInfo } from './contract.ts';
 import { runSimulation } from './sim.ts';
 import { startHeartbeatWatchdog, startServer } from './server.ts';
@@ -58,6 +59,12 @@ async function main(): Promise<void> {
   };
 
   switch (cmd) {
+    case 'preflight': {
+      disableNetwork();
+      await loadRaw();
+      console.log(JSON.stringify({ event: 'upstream-preflight-ok' }));
+      return;
+    }
     case 'serve':
       await cmdServe(common, values);
       return;
@@ -212,6 +219,7 @@ function printHelp(): void {
     '命令：',
     '  serve   启动回环 HTTP sidecar（Python 插件用）',
     '  status  打印她此刻与快照 JSON',
+    '  preflight  加载候选上游模块并检查必要导出',
     '  prompt  渲染 ENV_PROMPT.md 到文件',
     '  sim     虚拟时钟模拟（默认 7 天、24x、seed 1）',
     '  check   打印上游版本',
