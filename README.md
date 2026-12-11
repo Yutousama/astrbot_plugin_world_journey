@@ -37,7 +37,6 @@ plugin/       本地构建/联调目录（.gitignore 排除，不提交到本仓
 git clone https://github.com/Yutousama/astrbot_plugin_world_journey_release.git \
   plugin/astrbot_plugin_world_journey
 npm ci
-npm run prepare:loader   # 联网校验并缓存六平台转换器，随后可离线构建
 npm run check
 npm run test:py       # profile_scope 归属判断单测（Python 3.10+，不依赖 AstrBot）
 npm run build
@@ -68,7 +67,7 @@ npm run prompt -- --data ./data/sim --offline
 
 - 把 `raw/` 复制到 `plugin/astrbot_plugin_world_journey/raw/`；
 - 用 esbuild 生成 `engine/sidecar.mjs` 和 `engine/update.mjs`；
-- 打包锁定版本的 tsx/esbuild，并为六个平台准备对应的二进制；
+- 打包锁定版本的 tsx/esbuild JS，并生成 `engine/tsx-runtime.json` 平台清单；构建产物**不携带**任何平台二进制；
 - 写入 `engine/upstream.json`；
 - 校验 `raw/` 构建前后 hash 未变。
 
@@ -94,6 +93,10 @@ git push
 ```
 
 更新器先校验 npm `dist.integrity`，再用当前 sidecar 的加载器预检候选模块。预检通过才停止旧 sidecar 并替换运行目录，切换失败时恢复旧引擎。
+
+新版上游可能用到旧转译器不支持的语法（例如重复命名导入）。这时预检会失败并提示用户执行
+`/journey_update_tsx`：该命令**只在用户显式执行时**下载当前平台那一个 esbuild 二进制，
+校验 npm sha512 与官方 sha256 后落盘到 `plugin_data/runtime/`。插件启动与预检本身从不联网下载。
 
 ### 在开发仓库里
 
@@ -139,7 +142,8 @@ main.py / bridge.py      AstrBot 命令、工具、提示词、主动消息、si
 指令时才动 `main.py`（现有三条：`/journey_eat`、`/journey_signpost`、`/journey_mates`）。
 `settings`（生图设置）那一页是 Coopani 专属，套壳不接——AstrBot 有自己的配置表单与热重载。
 
-sidecar 用随包的 tsx/esbuild 动态转换并加载上游 TypeScript，沿用 Coopanion 的转译方式。更新上游只需替换运行时源码并重启 sidecar。
+sidecar 按可用性选三档加载器：已下载的完整转译器（tsx/esbuild）→ Node 内置 TypeScript 转换 → 随包 amaro。
+缺完整转译器时插件照常运行，只是加载不了用上新语法的上游；此时更新会报错并提示 `/journey_update_tsx` 按需下载。
 
 ## 插件使用
 
@@ -168,7 +172,7 @@ sidecar 用随包的 tsx/esbuild 动态转换并加载上游 TypeScript，沿用
 
 ## 已知限制
 
-- 需要 Node 22.7+（由随包的 tsx/esbuild 提供 TypeScript 转换）；没有 Node 时插件会明确报错（可配 `node_path`）。
+- 需要 Node 22.7+。缺完整转译器时用 Node 内置 TypeScript 转换或随包 `engine/amaro` 兜底；新版上游需要时，管理员执行 `/journey_update_tsx` 只下载当前平台那一份。
 - 主动消息默认关闭；需要配置 `event_target` 或先和机器人说话，再打开。
 - **AstrBot 多配置文件**：一个 AstrBot 进程只跑一个旅行，只归属一份配置文件（`event_target` 所在配置，
   或 `bound_profile` 指定）；其它配置文件不注入、不响应、不主动发消息。两个配置都要独立旅行请开两个实例。

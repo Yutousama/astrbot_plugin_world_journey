@@ -22,13 +22,26 @@ class ToolPolicyTests(unittest.TestCase):
             "journey_go_to",
             "journey_return_home",
             "journey_accept",
+            "journey_invite",
             "journey_photo",
             "journey_eat",
+            "journey_rent_car",
+            "journey_lodging",
+            "journey_hotel_night",
+            "journey_spot_ride",
+            "journey_plan_change",
+            "journey_set_slot",
+            "journey_rest",
+            "journey_stay",
+            "journey_give_up",
             "journey_signpost",
         }
         self.assertEqual(set(ADMIN_ONLY_TOOLS), expected)
         for name in expected:
             self.assertTrue(tool_needs_admin(name))
+        # 只读工具保持开放：非管理员仍能看她在哪、翻日记。
+        for name in ("journey_now", "journey_stats", "journey_diary_read", "journey_mates"):
+            self.assertFalse(tool_needs_admin(name))
         self.assertFalse(tool_needs_admin("journey_diary_write"))
         self.assertFalse(tool_needs_admin("other_plugin_tool"))
 

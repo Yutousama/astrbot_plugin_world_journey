@@ -4,19 +4,18 @@
  *
  * 重要：sidecar **不再把 raw 打包进去**。安装后的插件用 `plugin/raw/` 的上游源码
  * 运行时加载，所以更新源码只需换 `raw/` 并重启 sidecar，不用重新打包 adapter。
- * 生产 sidecar 用随包的 tsx/esbuild 转换上游 TS。
+ * 生产 sidecar 用随包的 tsx/esbuild JS 转换上游 TS；esbuild 的原生二进制由用户在需要时
+ * 通过 `/journey_update_tsx` 显式下载，构建产物不携带任何平台二进制。
  *
  * 产物：
  *   plugin/.../engine/sidecar.mjs   adapter 套壳（动态 import raw）
  *   plugin/.../engine/update.mjs    npm registry 更新器
- *   plugin/.../engine/register-tsx.mjs  随包 TS 转换入口
+ *   plugin/.../engine/tsx-runtime.json  转译器清单（各平台下载地址与校验值）
  *   plugin/.../raw/                 上游源码副本（运行时加载/更新目标）
  *   plugin/.../engine/upstream.json 版本/hash
  */
 import { build } from 'esbuild';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileHashes, hashOfFiles, readJson } from './lib/upstream.mjs';
 
@@ -36,23 +35,30 @@ console.log(`[build] 上游 ${version}，${Object.keys(before).length} 个文件
 
 const lock = readJson(join(root, 'package-lock.json')).packages;
 const esbuildPackage = readJson(join(root, 'node_modules', 'esbuild', 'package.json'));
+const tsxPackage = readJson(join(root, 'node_modules', 'tsx', 'package.json'));
 const platforms = ['win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64'];
-const binaries = platforms.map((platform) => {
+// 随包只带清单，不带二进制：/journey_update_tsx 由用户显式触发、只下载当前平台。
+const runtimePlatforms = {};
+for (const platform of platforms) {
   const record = lock[`node_modules/@esbuild/${platform}`];
-  const archive = join(root, 'node_modules', '.journey-tsx-runtime', `${platform}-${record.version}.tgz`);
-  if (!existsSync(archive)) throw new Error(`缺少 ${platform} 转换器缓存，请先运行 npm run prepare:loader`);
-  const integrity = `sha512-${createHash('sha512').update(readFileSync(archive)).digest('base64')}`;
-  if (integrity !== record.integrity || record.version !== esbuildPackage.version) {
-    throw new Error(`${platform} 转换器与锁文件不匹配`);
+  if (!record || record.version !== esbuildPackage.version) {
+    throw new Error(`${platform} 与锁文件的 esbuild 版本不一致`);
+  }
+  if (typeof record.integrity !== 'string' || !record.integrity.startsWith('sha512-')) {
+    throw new Error(`${platform} 缺少 sha512 integrity`);
   }
   const relative = platform.startsWith('win32-') ? 'esbuild.exe' : 'bin/esbuild';
-  const result = spawnSync('tar', ['-xOf', archive, `package/${relative}`], { maxBuffer: 32 * 1024 * 1024 });
-  const digest = esbuildPackage['esbuild.binaryHashes'][`@esbuild/${platform}/${relative}`];
-  if (result.status !== 0 || createHash('sha256').update(result.stdout).digest('hex') !== digest) {
-    throw new Error(`无法提取并校验 ${platform} 转换器`);
+  const sha256 = esbuildPackage['esbuild.binaryHashes']?.[`@esbuild/${platform}/${relative}`];
+  if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+    throw new Error(`${platform} 缺少官方的二进制 SHA-256`);
   }
-  return { platform, relative, digest, bytes: result.stdout };
-});
+  runtimePlatforms[platform] = {
+    tarball: `@esbuild/${platform}/-/${platform}-${record.version}.tgz`,
+    integrity: record.integrity,
+    member: `package/${relative}`,
+    sha256,
+  };
+}
 for (const name of ['tsx', 'esbuild']) {
   const installed = readJson(join(root, 'node_modules', name, 'package.json'));
   if (installed.version !== lock[`node_modules/${name}`].version) throw new Error(`${name} 版本与锁文件不匹配`);
@@ -126,17 +132,17 @@ for (const [name, files] of Object.entries({
     cpSync(join(root, 'node_modules', name, file), dest, { recursive: true });
   }
 }
-const manifest = {};
-for (const { platform, relative, digest, bytes } of binaries) {
-  const file = `tsx-bin/${platform}/${relative}`;
-  const dest = join(engineDir, file);
-  mkdirSync(join(dest, '..'), { recursive: true });
-  writeFileSync(dest, bytes);
-  if (process.platform !== 'win32') chmodSync(dest, 0o755);
-  manifest[platform] = { file, sha256: digest };
-}
-writeFileSync(join(engineDir, 'tsx-binaries.json'), JSON.stringify(manifest));
+writeFileSync(
+  join(engineDir, 'tsx-runtime.json'),
+  `${JSON.stringify({
+    tsx: tsxPackage.version,
+    esbuild: esbuildPackage.version,
+    platforms: runtimePlatforms,
+  }, null, 2)}\n`,
+  'utf8',
+);
 cpSync(join(root, 'scripts', 'register-tsx.mjs'), join(engineDir, 'register-tsx.mjs'));
+console.log(`[build] 转译器清单：tsx ${tsxPackage.version} / esbuild ${esbuildPackage.version}，${Object.keys(runtimePlatforms).length} 个平台按需下载`);
 
 const after = fileHashes(rawDir);
 const afterHash = hashOfFiles(after);
