@@ -35,6 +35,9 @@ try {
   console.log("summary", await page.locator("#footprints-summary").textContent());
   console.log("stats", await page.locator("#footprints-stats").textContent());
   console.log("drawer", (await page.locator("#footprints-drawer").textContent()).slice(0, 130));
+  assert.match(await page.locator("#footprints-summary").textContent(), /6 站.*5 座城市/);
+  assert.match(await page.locator("#footprints-stats").textContent(), /6 站/);
+  assert.equal(await page.locator(".fp-city-row").filter({ hasText: "西安" }).count(), 2, "总览应保留重访西安的两站");
   await page.screenshot({ path: join(tmpdir(), mapBase ? "wj-footprints-tile.png" : "wj-footprints-globe.png"), fullPage: true });
   if (mapBase) {
     const visibleAtWorld = await page.locator(".fp-map-marker:not(.is-zoomed-out)").count();
@@ -74,7 +77,7 @@ try {
   console.log("after5s", await page.locator("#footprints-progress-label").textContent(), await page.locator("#footprints-progress").evaluate((node) => `${node.value}/${node.max}`));
   await page.waitForFunction(() => document.querySelector("#footprints-play-status")?.textContent.includes("完成"), null, { timeout: Number(process.env.WJ_FINISH_TIMEOUT || 45000) });
   console.log("done", await page.locator("#footprints-progress-label").textContent());
-  assert.match(await page.locator("#footprints-progress-label").textContent(), /已走完 5 站/);
+  assert.match(await page.locator("#footprints-progress-label").textContent(), /已走完 6 站/);
   await page.evaluate(() => {
     const next = { ...window.__wjContext, isDark: true };
     window.__wjContext = next;

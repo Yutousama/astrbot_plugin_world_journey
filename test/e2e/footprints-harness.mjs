@@ -24,17 +24,36 @@ function cityIndex() {
 
 function fixturePayload({ mode = "globe", dark = false } = {}) {
   const index = cityIndex();
-  const route = ["xian", "lanzhou", "dunhuang", "tokyo", "paris"];
+  const cityIds = ["xian", "lanzhou", "dunhuang", "tokyo", "paris"];
+  // 末尾回到西安：时间线保留重访，但地图定位点仍按城市去重。
+  const route = [...cityIds, "xian"];
+  const visitDates = ["2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"];
   const names = ["西安", "兰州", "敦煌", "东京", "巴黎"];
   const photoIds = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png"];
   const photos = photoIds.map((id, i) => ({
-    id, title: `路上的光 ${i + 1}`, city_id: route[i % route.length], city: names[i % names.length],
+    id, title: `路上的光 ${i + 1}`, city_id: cityIds[i % cityIds.length], city: names[i % names.length],
     date: `2026-12-${String(20 + i).padStart(2, "0")}`, spot: "街角", at: "", prompt: "旅行途中看见的风景",
   }));
-  const cities = route.map((id, i) => {
+  const cities = cityIds.map((id, i) => {
     const city = index.get(id);
-    const ids = photoIds.filter((_, photoIndex) => photoIndex % route.length === i);
-    return { ...city, is_home: i === 0, is_here: i === route.length - 1, visit_order: i, photo_count: ids.length, photo_ids: ids, diary_count: i === 0 ? 2 : 1, last_date: `2026-12-${20 + i}` };
+    const ids = photoIds.filter((_, photoIndex) => photoIndex % cityIds.length === i);
+    return {
+      ...city, is_home: i === 0, is_here: id === route.at(-1), visit_order: i,
+      visit_count: id === "xian" ? 2 : 1, photo_count: ids.length, photo_ids: ids,
+      diary_count: i === 0 ? 2 : 1, last_date: id === "xian" ? "2026-12-25" : `2026-12-${20 + i}`,
+    };
+  });
+  const visits = route.map((id, i) => {
+    const summary = cities.find((city) => city.id === id);
+    const firstVisit = i < cityIds.length;
+    const ids = firstVisit ? [...summary.photo_ids] : [];
+    return {
+      ...summary, visit_id: `${id}:${i}`, city_id: id, visit_order: i, visit_date: visitDates[i],
+      is_revisit: i >= cityIds.length, is_here: id === route.at(-1), is_home: i === 0,
+      at: `${visitDates[i]}T08:00:00.000Z`, sources: ["arrive"],
+      photo_ids: ids, photo_count: ids.length, diary_count: ids.length ? summary.diary_count : 0,
+      last_date: ids.length ? visitDates[i] : "",
+    };
   });
   const countries = [];
   const admin1 = [];
@@ -45,9 +64,12 @@ function fixturePayload({ mode = "globe", dark = false } = {}) {
   return {
     baseline: {
       footprints: {
-        home_id: route[0], here_id: route.at(-1), route, visited_countries: countries, visited_admin1: admin1, cities,
+        home_id: route[0], here_id: route.at(-1), route, visited_countries: countries, visited_admin1: admin1, cities, visits,
         unmapped_photo_ids: [], unmapped_city_ids: [], map: { base_url: "", offline: false },
-        stats: { countries: countries.length, admin1: admin1.length, cities: cities.length, photos: photos.length },
+        stats: {
+          countries: countries.length, admin1: admin1.length, cities: cities.length, visits: visits.length,
+          photos: photos.length,
+        },
         warnings: [],
       },
       photos: { photos, total: photos.length },
