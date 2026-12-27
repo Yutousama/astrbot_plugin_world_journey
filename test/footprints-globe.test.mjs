@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  GLOBE_MAX_SCALE, GLOBE_MIN_SCALE, LocalGlobe,
+  GLOBE_MAX_SCALE, GLOBE_MIN_SCALE, GLOBE_PALETTE, LocalGlobe,
 } from "../plugin/astrbot_plugin_world_journey/pages/config-center/footprints-globe.js";
 import {
   greatCircleLine, pointAlongPath, shownLegProgress, unwrapLongitudes,
@@ -71,7 +71,7 @@ function setup() {
       else globalThis[key] = value;
     }
   };
-  return { globe, countries, features, graticule, pathCounts, pathCalls, rafQueue, restore };
+  return { globe, context, countries, features, graticule, pathCounts, pathCalls, rafQueue, restore };
 }
 
 const VISITS = [
@@ -315,6 +315,49 @@ test("播放时自动放大到最大，并在画线阶段让球心始终跟随�
     assert.ok(Math.abs(globe.rotation[1] + VISITS[1].lat) < 0.01);
     assert.ok(Math.abs(globe.scaleFactor - GLOBE_MAX_SCALE) < 1e-6, "播放全程保持最大省级缩放");
     assert.equal(globe.cameraForFrame(playbackFrame("playing", 0, 0.7)).follow, false, "抵达放大阶段不应继续跟随线头");
+  } finally {
+    restore();
+  }
+});
+
+test("未播放时所在地「当前」点为橙色，与出发地同城也以橙色为主", () => {
+  const { globe, context, restore } = setup();
+  try {
+    const cities = [
+      { id: "home", name: "出发地", country: "CN", admin1: "CN-SN", lon: 108.95, lat: 34.26, is_home: true, is_here: false },
+      { id: "here", name: "所在地", country: "CN", admin1: "CN-GS", lon: 103.83, lat: 36.06, is_home: false, is_here: true },
+      { id: "other", name: "他乡", country: "JP", admin1: "JP-13", lon: 139.69, lat: 35.68, is_home: false, is_here: false },
+    ];
+    globe.setData({
+      here_id: "here", cities, visits: cities, visited_countries: ["CN", "JP"], visited_admin1: ["CN-SN", "CN-GS", "JP-13"],
+    }, null);
+    const fills = [];
+    const originalFill = context.fill;
+    context.fill = function recordFill() { fills.push(this.fillStyle); };
+    try {
+      globe.drawCities(context, GLOBE_PALETTE.light, null, cities, cities);
+      assert.deepEqual(fills, [GLOBE_PALETTE.light.selected, GLOBE_PALETTE.light.route, GLOBE_PALETTE.light.city],
+        "未播放时出发地青蓝、所在地当前点橙色、普通到访城市奶白");
+
+      fills.length = 0;
+      const sameAsHome = cities.map((city) => ({ ...city, is_here: city.id === "home" }));
+      globe.setData({
+        here_id: "home", cities: sameAsHome, visits: sameAsHome,
+        visited_countries: ["CN", "JP"], visited_admin1: ["CN-SN", "CN-GS", "JP-13"],
+      }, null);
+      globe.drawCities(context, GLOBE_PALETTE.light, null, sameAsHome, sameAsHome);
+      assert.equal(fills[0], GLOBE_PALETTE.light.route, "所在地同时是出发地时当前点仍应以橙色显示");
+
+      fills.length = 0;
+      globe.setData({
+        here_id: "here", cities, visits: cities,
+        visited_countries: ["CN", "JP"], visited_admin1: ["CN-SN", "CN-GS", "JP-13"],
+      }, { status: "done" });
+      globe.drawCities(context, GLOBE_PALETTE.light, { status: "done" }, cities, cities);
+      assert.equal(fills[1], GLOBE_PALETTE.light.route, "播放完成后所在地仍应显示为橙色当前点");
+    } finally {
+      context.fill = originalFill;
+    }
   } finally {
     restore();
   }

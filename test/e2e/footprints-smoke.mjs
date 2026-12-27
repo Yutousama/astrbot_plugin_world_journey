@@ -64,6 +64,12 @@ try {
     assert.equal(await ordinary.evaluate((node) => getComputedStyle(node).backgroundColor),
       await page.locator(".fp-swatch-visited").evaluate((node) => getComputedStyle(node).backgroundColor),
       "普通到访城市圆点应与「去过」图例同色");
+    const currentMarker = page.locator(".fp-map-marker.is-current");
+    assert.equal(await currentMarker.count(), 1, "未播放时所在地应标为当前圆点");
+    assert.equal(await currentMarker.getAttribute("data-city-id"), "xian");
+    assert.equal(await currentMarker.evaluate((node) => getComputedStyle(node).backgroundColor),
+      await page.locator(".fp-swatch-current").evaluate((node) => getComputedStyle(node).backgroundColor),
+      "未播放时的当前圆点应与「当前」图例同为橙色");
     assert.match(await page.locator("#footprints-view-status").textContent(), /省 \/ 州视图/);
   }
   await page.locator('[data-fp-action="city"]').filter({ hasText: "西安" }).first().click();
