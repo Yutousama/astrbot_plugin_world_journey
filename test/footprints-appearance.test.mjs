@@ -84,9 +84,15 @@ test("本地 3D 地球的省州边界与已到访高亮同样遵循浅蓝 / 浅�
   assert.notEqual(GLOBE_PALETTE.light.adminVisited, GLOBE_PALETTE.dark.adminVisited);
 });
 
-test("瓦片地图从省级视图开始显示到访城市的定位点与旅拍徽标", () => {
+test("瓦片地图从省级视图开始显示到访城市的定位点（纯色圆点，不再叠旅拍数）", () => {
   assert.equal(FOOTPRINT_MARKER_MIN_ZOOM, 3);
   assert.ok(FOOTPRINT_MARKER_MIN_ZOOM >= 3 && FOOTPRINT_MARKER_MIN_ZOOM < 6);
+  const base = join(process.cwd(), "plugin/astrbot_plugin_world_journey/pages/config-center");
+  const mapSource = readFileSync(join(base, "footprints-map.js"), "utf8");
+  const style = readFileSync(join(base, "style.css"), "utf8");
+  assert.doesNotMatch(mapSource, /has-no-photo|button\.append\(count\)/, "瓦片地图标记不再按旅拍数量换样式或叠数字");
+  assert.match(style, /\.fp-map-marker\.is-home\s*\{[^}]*background:\s*var\(--fp-home\)/);
+  assert.match(style, /\.fp-map-marker\.is-current\s*\{[^}]*background:\s*var\(--fp-current\)/);
 });
 
 function stageVariables(selector) {
@@ -113,12 +119,28 @@ test("左下角图例颜色与实际地图的当前 / 出发地 / 路线颜色�
       : ".footprints-stage {");
     const tile = FOOTPRINTS_MAP_PALETTE[theme];
     const globe = GLOBE_PALETTE[theme];
-    assert.ok(sameColor(vars["fp-visited"], tile.visitedFill), `${theme} 图例「去过」应使用实际点亮填充色`);
+    // 「去过」使用半透明填充叠加在实际底图之后的可见色，而不是未叠加的调色板 fill 值。
+    assert.ok(sameColor(vars["fp-visited"], theme === "light" ? "#a3d7ee" : "#72b38f"),
+      `${theme} 图例「去过」应使用本地地球省州高亮的实际可见色`);
+    const tileVars = stageVariables(theme === "dark"
+      ? '[data-theme="dark"] .footprints-stage[data-map-mode="tile"] {'
+      : '.footprints-stage[data-map-mode="tile"] {');
+    assert.ok(sameColor(tileVars["fp-visited"], theme === "light" ? "#b6e3d9" : "#435f4e"),
+      `${theme} 瓦片地图图例「去过」应使用地块叠加后的实际可见色`);
     assert.ok(sameColor(vars["fp-current"], tile.route), `${theme} 图例「当前」应使用路线 / 当前站点的橙色`);
     assert.ok(sameColor(vars["fp-current"], globe.route), `${theme} 3D 地球的当前站点和路线也应与图例一致`);
     assert.ok(sameColor(vars["fp-home"], tile.home), `${theme} 图例「出发地」应使用实际 home 色`);
     assert.ok(sameColor(vars["fp-home"], globe.selected), `${theme} 3D 地球的出发地也应与图例一致`);
+    assert.ok(sameColor(vars["fp-city"], globe.city), `${theme} 图例「到访城市」应使用普通城市圆点的奶油色`);
     assert.ok(sameColor(vars["fp-dash"], globe.dash), `${theme} 图例「南海断续线」应使用实际虚线颜色`);
     assert.notEqual(vars["fp-current"], vars["fp-home"], "当前与出发地不能共用同一颜色");
   }
+  const html = readFileSync(join(process.cwd(),
+    "plugin/astrbot_plugin_world_journey/pages/config-center/index.html"), "utf8");
+  assert.match(html, /fp-swatch-city[^>]*><\/i>到访城市/, "图例应解释普通到访城市的奶油色圆点");
+  assert.match(html, /data-legend-item="dash"/, "南海断续线图例应可随地图模式切换显隐");
+  const style = readFileSync(join(process.cwd(),
+    "plugin/astrbot_plugin_world_journey/pages/config-center/style.css"), "utf8");
+  assert.match(style, /\[data-map-mode="tile"\]\s*\[data-legend-item="dash"\]\s*\{\s*display:\s*none;/,
+    "瓦片地图不画南海断续线时应隐藏该图例");
 });

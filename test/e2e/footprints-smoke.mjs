@@ -29,11 +29,14 @@ try {
   await page.waitForFunction(() => document.querySelector("#footprints-loading")?.hidden, null, { timeout: 30000 });
   await page.waitForTimeout(1600);
   console.log("mode", mapBase && await page.locator("#footprints-map").isVisible() ? "tile" : "globe");
+  assert.equal(await page.locator("#footprints-stage").getAttribute("data-map-mode"), mapBase ? "tile" : "globe");
+  assert.equal(await page.locator(".fp-swatch-city").count(), 1, "图例应说明普通到访城市的奶油色圆点");
   if (!mapBase) {
     await page.waitForFunction(() => performance.getEntriesByType("resource")
       .some((entry) => entry.name.includes("world-admin1.topo.json")), null, { timeout: 15000 });
     console.log("admin1AssetLoaded", true);
     assert.match(await page.locator("#footprints-view-status").textContent(), /国家与省州/);
+    assert.equal(await page.locator('[data-legend-item="dash"]').isVisible(), true, "本地地球应显示南海断续线图例");
   }
   console.log("canvasVisible", await page.locator("#footprints-globe").isVisible());
   console.log("mapVisible", await page.locator("#footprints-map").isVisible());
@@ -49,11 +52,14 @@ try {
     const visibleAtWorld = await page.locator(".fp-map-marker:not(.is-zoomed-out)").count();
     console.log("visibleMarkersAtWorld", visibleAtWorld);
     assert.equal(visibleAtWorld, 0, "全球视图只应点亮国家，不显示城市定位点");
+    assert.equal(await page.locator('[data-legend-item="dash"]').isVisible(), false, "瓦片地图不画南海断续线时应隐藏该图例");
     await page.locator(".fp-country-heading").filter({ hasText: "中国" }).first().click();
     await page.waitForFunction(() => document.querySelectorAll(".fp-map-marker:not(.is-zoomed-out)").length >= 3, null, { timeout: 5000 });
     const visibleAtProvince = await page.locator(".fp-map-marker:not(.is-zoomed-out)").count();
     console.log("visibleMarkersAtProvince", visibleAtProvince);
     assert.ok(visibleAtProvince >= 3, "省级视图应显示中国的三座到访城市定位点");
+    assert.equal(await page.locator(".fp-map-marker").first().textContent(), "", "瓦片地图的城市标记应是不带旅拍数字的纯色圆点");
+    assert.equal(await page.locator(".fp-map-marker span").count(), 0);
     assert.match(await page.locator("#footprints-view-status").textContent(), /省 \/ 州视图/);
   }
   await page.locator('[data-fp-action="city"]').filter({ hasText: "西安" }).first().click();
