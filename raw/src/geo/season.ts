@@ -141,6 +141,7 @@ const BY_COUNTRY: Record<string, SeasonRegion> = {
   JP: 'eastAsia',
   KR: 'eastAsia',
   TH: 'tropical',
+  MY: 'tropical',
   SG: 'tropical',
   VN: 'eastAsia',
   MX: 'subtropicalEvergreen',
@@ -148,6 +149,23 @@ const BY_COUNTRY: Record<string, SeasonRegion> = {
   TR: 'mediterranean',
   US: 'centralEurope',
   CA: 'centralEurope',
+  ES: 'mediterranean',
+  PT: 'mediterranean',
+  GR: 'mediterranean',
+  IS: 'northEurope',
+  SK: 'centralEurope',
+  HR: 'mediterranean',
+  SI: 'centralEurope',
+  RS: 'centralEurope',
+  BA: 'centralEurope',
+  ME: 'mediterranean',
+  BG: 'centralEurope',
+  RO: 'eastEurope',
+  /* 2026-12-18 第九批单 31：北欧四国。 */
+  DK: 'northEurope',
+  SE: 'northEurope',
+  NO: 'northEurope',
+  FI: 'northEurope',
 };
 
 /**
@@ -252,6 +270,12 @@ const CLIMATE: Record<string, SeasonRegion> = {
   tokyo: 'eastAsia',
   osaka: 'eastAsia',
   kyoto: 'eastAsia',
+  fukuoka: 'eastAsia',
+  naha: 'eastAsia',
+  kanazawa: 'eastAsia',
+  hiroshima: 'eastAsia',
+  nagoya: 'eastAsia',
+  sendai: 'eastAsia',
   seoul: 'eastAsia',
   /* 河内：亚热带，冬天有一段湿冷，不是曼谷那种全年热 */
   hanoi: 'eastAsia',
@@ -261,6 +285,7 @@ const CLIMATE: Record<string, SeasonRegion> = {
   /* 热带：没有四季 */
   bangkok: 'tropical',
   singapore: 'tropical',
+  kualalumpur: 'tropical',
   cancun: 'tropical',
   merida: 'tropical',
   honolulu: 'tropical',
@@ -302,6 +327,69 @@ const CLIMATE: Record<string, SeasonRegion> = {
    */
   mexicocity: 'subtropicalEvergreen',
   guanajuato: 'subtropicalEvergreen',
+
+  /* ---- 2026-12-08 新增海外 43 城（西欧/南欧/中东欧/巴尔干/冰岛/澳/日韩/泰） ---- */
+  /* 西班牙 / 葡萄牙 / 希腊 / 意大利地中海沿岸与南部岛城 */
+  barcelona: 'mediterranean',
+  madrid: 'mediterranean',
+  lisbon: 'mediterranean',
+  athens: 'mediterranean',
+  thessaloniki: 'mediterranean',
+  santorini: 'mediterranean',
+  florence: 'mediterranean',
+  naples: 'mediterranean',
+  siena: 'mediterranean',
+  pisa: 'mediterranean',
+  palermo: 'mediterranean',
+  catania: 'mediterranean',
+  syracuse: 'mediterranean',
+  bari: 'mediterranean',
+  matera: 'mediterranean',
+  dubrovnik: 'mediterranean',
+  split: 'mediterranean',
+  kotor: 'mediterranean',
+  /* 意大利北部与中欧 / 德国 / 斯洛伐克 / 巴尔干内陆 */
+  venice: 'centralEurope',
+  milan: 'centralEurope',
+  bologna: 'centralEurope',
+  verona: 'centralEurope',
+  graz: 'centralEurope',
+  frankfurt: 'centralEurope',
+  stuttgart: 'centralEurope',
+  rothenburg: 'centralEurope',
+  brno: 'centralEurope',
+  karlovyvary: 'centralEurope',
+  bratislava: 'centralEurope',
+  kosice: 'centralEurope',
+  zagreb: 'centralEurope',
+  ljubljana: 'centralEurope',
+  belgrade: 'centralEurope',
+  novisad: 'centralEurope',
+  sarajevo: 'centralEurope',
+  sofia: 'centralEurope',
+  bucharest: 'centralEurope',
+  /* 阿尔卑斯山地 */
+  innsbruck: 'alpine',
+  bled: 'alpine',
+  /* 北欧与北大西洋 */
+  reykjavik: 'northEurope',
+  /* 2026-12-18 第九批单 31：北欧四国 10 城。丹麦/瑞典南部偏海洋性，
+     挪威峡湾与芬兰/瑞典北部冬季多雪；画面统一走 northEurope 那一套
+     （白桦与松、厚雪、冬季灰蓝短昼、夏夜不黑）。 */
+  copenhagen: 'northEurope',
+  aarhus: 'northEurope',
+  stockholm: 'northEurope',
+  gothenburg: 'northEurope',
+  kiruna: 'northEurope',
+  oslo: 'northEurope',
+  bergen: 'northEurope',
+  tromso: 'northEurope',
+  helsinki: 'northEurope',
+  rovaniemi: 'northEurope',
+  /* 亚洲与南半球 */
+  chiangmai: 'tropical',
+  busan: 'eastAsia',
+  melbourne: 'southTemperate',
 };
 
 /*

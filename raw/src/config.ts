@@ -3,6 +3,121 @@ import type { WorldSection } from 'cortico/world.ts';
 
 export const JOURNEY_ID = 'journey';
 
+/** 一天作息的三餐与起床/睡觉时间（输入原样，支持数字、0.5 步长与 HH:MM 字符串）。 */
+export interface DayScheduleConfig {
+  wakeHour?: number | string;
+  sleepHour?: number | string;
+  breakfastHour?: number | string;
+  lunchHour?: number | string;
+  dinnerHour?: number | string;
+}
+
+/** 归一化后的作息表：严格单调，杜绝「先吃饭后起床」。 */
+export interface ResolvedDaySchedule {
+  wakeHour: number;
+  sleepHour: number;
+  breakfastHour: number;
+  lunchHour: number;
+  dinnerHour: number;
+}
+
+export const DAY_SCHEDULE_DEFAULTS: Readonly<ResolvedDaySchedule> = {
+  wakeHour: 7,
+  sleepHour: 23,
+  breakfastHour: 7.5,
+  lunchHour: 12.5,
+  dinnerHour: 18.5,
+};
+
+/**
+ * 解析单个作息字段：数字或 `HH:MM` 字符串。
+ *
+ * 非法输入返回 `undefined`，由 `resolveDaySchedule` 决定回退默认。
+ */
+function parseScheduleHour(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text) return undefined;
+  const hm = /^(\d{1,2}):(\d{2})$/.exec(text);
+  if (hm) {
+    const h = Number(hm[1]);
+    const m = Number(hm[2]);
+    if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 26 || m < 0 || m >= 60) return undefined;
+    return h + m / 60;
+  }
+  const n = Number(text);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+const clampHour = (v: number, lo: number, hi: number): number =>
+  Math.round(Math.min(hi, Math.max(lo, v)) * 10_000) / 10_000;
+
+/**
+ * 归一化一天的作息与三餐时间（纯函数）。
+ *
+ * 兼容两种形状：直接传 `{ wakeHour, ... }`，或传整段配置 `{ schedule: { ... }, ... }`；
+ * 嵌套 `schedule` 优先，扁平字段兜底。所有值都按第 1.2 节严格钳制：
+ * 非有限/非法值回退默认；`wakeHour ∈ [4, 11]`、`sleepHour ∈ [max(20, wake+8), 26]`；
+ * 三餐强制严格时序（绝不出现「七点半吃饭、八点半起床」）。
+ */
+export function resolveDaySchedule(raw?: unknown): ResolvedDaySchedule {
+  const src: Record<string, unknown> = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : {};
+  const nested: Record<string, unknown> =
+    src.schedule && typeof src.schedule === 'object' && !Array.isArray(src.schedule)
+      ? src.schedule as Record<string, unknown>
+      : {};
+  const pick = (key: keyof DayScheduleConfig): { present: boolean; value: number | undefined } => {
+    if (Object.hasOwn(nested, key) && nested[key] !== undefined) {
+      return { present: true, value: parseScheduleHour(nested[key]) };
+    }
+    if (Object.hasOwn(src, key) && src[key] !== undefined) {
+      return { present: true, value: parseScheduleHour(src[key]) };
+    }
+    return { present: false, value: undefined };
+  };
+
+  const wakePick = pick('wakeHour');
+  const wakeRaw = wakePick.present ? (wakePick.value ?? DAY_SCHEDULE_DEFAULTS.wakeHour) : DAY_SCHEDULE_DEFAULTS.wakeHour;
+  const wakeHour = clampHour(wakeRaw, 4, 11);
+
+  const sleepPick = pick('sleepHour');
+  let sleepRaw = sleepPick.present ? (sleepPick.value ?? DAY_SCHEDULE_DEFAULTS.sleepHour) : DAY_SCHEDULE_DEFAULTS.sleepHour;
+  // 兼容输入 0..2：视为次日 00:00..02:00。
+  if (sleepRaw >= 0 && sleepRaw <= 2) sleepRaw += 24;
+  const sleepHour = clampHour(sleepRaw, Math.max(20, wakeHour + 8), 26);
+
+  const breakfastPick = pick('breakfastHour');
+  const breakfastRaw = breakfastPick.present
+    ? (breakfastPick.value ?? DAY_SCHEDULE_DEFAULTS.breakfastHour)
+    : wakeHour + 0.5;
+  const breakfastHour = clampHour(
+    breakfastRaw,
+    wakeHour + 0.25,
+    Math.min(11.5, sleepHour - 6),
+  );
+
+  const lunchPick = pick('lunchHour');
+  const lunchRaw = lunchPick.present ? (lunchPick.value ?? DAY_SCHEDULE_DEFAULTS.lunchHour) : DAY_SCHEDULE_DEFAULTS.lunchHour;
+  const lunchHour = clampHour(
+    lunchRaw,
+    Math.max(10.5, breakfastHour + 1.5),
+    Math.min(15.5, sleepHour - 4),
+  );
+
+  const dinnerPick = pick('dinnerHour');
+  const dinnerRaw = dinnerPick.present ? (dinnerPick.value ?? DAY_SCHEDULE_DEFAULTS.dinnerHour) : DAY_SCHEDULE_DEFAULTS.dinnerHour;
+  const dinnerHour = clampHour(
+    dinnerRaw,
+    Math.max(16.5, lunchHour + 2),
+    Math.min(22, sleepHour - 1),
+  );
+
+  return { wakeHour, sleepHour, breakfastHour, lunchHour, dinnerHour };
+}
+
 /**
  * `config.json` 里 `worlds.journey` 这一段，同时也是设置页的取值来源。
  *
@@ -32,6 +147,8 @@ export interface JourneyConfigSection extends WorldSection {
   beatGap: number;
   /** 是否启用旅行日记（默认开；关闭后不再提醒或写入旅行日记，防止与其他插件日记重叠，已有日记仍可读）。 */
   diaryEnabled: boolean;
+  /** 更新播报：升级后顺嘴说一句更新内容，线上有新版时温和提醒一次（默认开）。 */
+  updateNoticeEnabled: boolean;
   /** 日记目录。留空＝跟着这台机器（本机数据目录）。填同步盘则多设备共用一份。 */
   memoryDir: string;
   /** 回家后休息几天再出发。0 = 当天就又能走。 */
@@ -47,6 +164,13 @@ export interface JourneyConfigSection extends WorldSection {
    * 想自己掌控的人打开就是。
    */
   askBeforeDepart: boolean;
+  /**
+   * 发车模式（单 41）：`pet_decide` 由鱼自主决定（默认，只提醒不私自买票）、
+   * `ask_user` 出发前先问用户（覆盖离家与异地换城/返程）、`auto` 保留旧自动逻辑。
+   *
+   * 老配置没这一格时按 `askBeforeDepart` 折算（见 `resolveDepartMode`）。
+   */
+  departMode?: 'pet_decide' | 'ask_user' | 'auto';
   /** 一次连续旅行最多几个月，到了就强制回家。压住「一直旅行半年」这个上限。 */
   /**
    * 一次出门最多在外几周。
@@ -116,6 +240,24 @@ export interface JourneyConfigSection extends WorldSection {
    * 而不是硬撑着 —— 那才是真实的人在外面会做的事。
    */
   budget: number;
+  /**
+   * 旅费意愿分档开关（2026-12-17，单 25）。
+   *
+   * 打开（默认）后，按她手头可用旅费（模拟鱼生广播的 `ledger.travelAllowance`，
+   * 读不到时退回手填预算）分出 stay/near/short/long/far 五档：低于 `willStayFloor`
+   * 不出去玩、别人叫也婉拒；只有达到对应门槛才肯短途/长途/跨境远行。
+   * 与「谁掏钱」（`payFromLife`）独立：请客只影响扣款，不豁免意愿分档。
+   * 记账关闭（`moneyEnabled=false`）或没有任何可用旅费口径时不启用。
+   */
+  willingnessEnabled: boolean;
+  /** 意愿分档：宅家门槛（默认 1000；填 0 或关闭 switches 即关分档）。低于它不主动出门、不接约、不发约。 */
+  willStayFloor: number;
+  /** 意愿分档：短途门槛（默认 3000）。达到它才肯 ≤3 天、≤600km、不坐飞机的短期游。 */
+  willShort: number;
+  /** 意愿分档：长途门槛（默认 6000）。达到它才走 ≤7 天、≤2500km 的国内长途。 */
+  willLong: number;
+  /** 意愿分档：远行门槛（默认 12000）。达到它才放开跨境/远洋/飞机。 */
+  willFar: number;
   /**
    * 车费桥（2026-11-10）：把第三方打车扩展的车费接进来。
    *
@@ -196,6 +338,12 @@ export interface JourneyConfigSection extends WorldSection {
    * 取决于这一项选的是什么。
    */
   imageProtocol: string;
+  /**
+   * 生图提示词来源（IPC/1）：`builtin` = 本扩展原有模块/方案/经典提示词；
+   * `center` = 只读外部「生图提示词中心」发布包。升级默认 builtin，
+   * 只有用户显式切换才改变行为；v2 文件存在也不会自动切。
+   */
+  imagePromptSource: 'builtin' | 'center';
   /**
    * 云端服务商预设（2026-11-14）。
    *
@@ -320,7 +468,7 @@ export interface JourneyConfigSection extends WorldSection {
    * 所以跟人物图鉴同一条闸 —— 否则空镜也会带上人物参考图，出来「有时有她有时没有」。
    * 想让某个文件任何一张都带上（画风参考之类），**行首加一个 `*`**。
    *
-   * 单个文件上限 4MB、总量 12MB；PNG 会自动缩到长边 1600，JPEG 原样发。
+   * 图片文件大小无限制；PNG 会自动缩到长边 1600，JPEG/WebP 原样发。
    */
   imageRefs: string;
   /**
@@ -379,6 +527,8 @@ export interface JourneyConfigSection extends WorldSection {
    *   若宿主暂未开放 `cognition`，只在到达景点或长途中段提醒主对话，由她亲自决定是否拍。
    */
   imageDirector: 'auto' | 'template';
+  /** 环游世界出图总开关（2026-12-24）：只管旅途（traveling / staying）的自动与手动拍照；在家由模拟鱼生 life_photo 负责。 */
+  imageEnabled: boolean;
   /**
    * 面板底部「说两句」那一栏发给谁。**空 = 整块不显示。**
    *
@@ -396,6 +546,30 @@ export interface JourneyConfigSection extends WorldSection {
   promptMaxSnapshots: number;
   /** 允许模型通过工具直接修改生图提示词与多模型方案（默认关闭以省 Token，面板编辑器始终可用）。 */
   allowModelEditPrompts: boolean;
+  /** 离线错过当天白天景点时，开机自动补拍一张留影（按当时计划时段出图；方案 A 无后台认知时改为事件附带拍照提示）。 */
+  offlineBackfillPhoto: boolean;
+  /** 等你模式（陪玩留存）：按真实在线陪过的有效天数计算一城停留与出门周数上限，并在达标后先预告次日离开。 */
+  waitMode: boolean;
+  /** 等你模式下，单个自然日累计在线满多少分钟才记为「陪过 1 个有效日」。 */
+  waitDayMinMinutes: number;
+  /** 工作日（周一至周五）白天排程模式：normal 正常排地标 / casual 闲逛不占核心景点名额 / meals_only 仅三餐与夜宿。 */
+  weekdaySpotMode: 'normal' | 'casual' | 'meals_only';
+  /** 白天景点排布模式（单 33）：free 只排作息骨架、由鱼看候选池自排（运行时默认）/ auto 自动排满。 */
+  spotSchedulingMode?: 'free' | 'auto';
+  /** 回家方式：ask 默认先问用户选真实在途或立刻飞回 / travel 默认真实在途 / instant 默认立刻飞回。 */
+  returnHomeMode: 'ask' | 'travel' | 'instant';
+  /** 作息与三餐时间（可选嵌套块；扁平字段同样兼容，缺省保持 7 / 7.5 / 12.5 / 18.5 / 23）。 */
+  schedule?: DayScheduleConfig;
+  /** 兼容扁平配置：起床时间（默认 7，范围 4..11，支持 0.5 步长或 HH:MM）。 */
+  wakeHour?: number | string;
+  /** 兼容扁平配置：睡觉时间（默认 23，范围 20..26；24..26 表示次日 00:00..02:00，输入 0..2 自动 +24）。 */
+  sleepHour?: number | string;
+  /** 兼容扁平配置：早饭时间（默认 7.5）。 */
+  breakfastHour?: number | string;
+  /** 兼容扁平配置：午饭时间（默认 12.5）。 */
+  lunchHour?: number | string;
+  /** 兼容扁平配置：晚饭时间（默认 18.5）。 */
+  dinnerHour?: number | string;
 }
 
 export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
@@ -404,9 +578,11 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   speed: 1,
   beatGap: 2,
   diaryEnabled: true,
+  updateNoticeEnabled: true,
   memoryDir: '',
   restDays: 3,
   askBeforeDepart: false,
+  departMode: 'pet_decide',
   // 26 周 ≈ 半年，和原来的「6 个月」等价。
   maxTripWeeks: 26,
   meetUrl: '',
@@ -431,6 +607,11 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
    */
   payFromLife: false,
   budget: 0,
+  willingnessEnabled: true,
+  willStayFloor: 1000,
+  willShort: 3000,
+  willLong: 6000,
+  willFar: 12000,
   bridgeSpend: true,
   bridgeDiary: true,
   bridgeLive: true,
@@ -446,6 +627,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
    * 选 ComfyUI 是明确动作，不会因为地址长得像本地就被切成另一条协议。
    */
   imageProtocol: 'openai',
+  imagePromptSource: 'builtin',
   /*
    * 默认「自定义」：什么都不预设，地址模型全手填 —— 老配置升上来就是这一档。
    *
@@ -478,6 +660,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   imagePromptLang: 'en',
   /* 默认后台直出（template），保住挂机自动出图不漏拍；宿主接通 cognition 后再切换 auto。 */
   imageDirector: 'template',
+  imageEnabled: true,
   /*
    * 作者本人收反馈的地址。写成字面量而不是读 package.json 的 author 字段：
    * `author` 里是名字不是邮箱，而这里要的就是一个能发信的地方。
@@ -486,6 +669,17 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   promptAutoSwitch: true,
   promptMaxSnapshots: 30,
   allowModelEditPrompts: false,
+  offlineBackfillPhoto: true,
+  waitMode: false,
+  waitDayMinMinutes: 60,
+  weekdaySpotMode: 'normal',
+  spotSchedulingMode: 'free',
+  returnHomeMode: 'ask',
+  wakeHour: DAY_SCHEDULE_DEFAULTS.wakeHour,
+  sleepHour: DAY_SCHEDULE_DEFAULTS.sleepHour,
+  breakfastHour: DAY_SCHEDULE_DEFAULTS.breakfastHour,
+  lunchHour: DAY_SCHEDULE_DEFAULTS.lunchHour,
+  dinnerHour: DAY_SCHEDULE_DEFAULTS.dinnerHour,
 });
 
 /**
@@ -528,10 +722,26 @@ export function journeyConfigGroups(): ConfigGroup[] {
             enum: [1, 4, 24],
             'x-hot': true,
           },
+          'worlds.journey.departMode': {
+            type: 'string',
+            title: '发车模式？',
+            description: '由鱼自主决定（默认）：休整期满只温和提醒，由鱼自己调用工具决定，绝不私自买票发车；'
+              + '出发前先问我：离家与异地换城/返程都先在你面板确认再走；'
+              + '按天自动发车（旧模式）：沿用原来的自动发车逻辑。问号处说明三种模式的区别。',
+            enum: ['pet_decide', 'ask_user', 'auto'],
+            // 单 41 退修：枚举值仍是内部英文键，但给面板提供中文选项名实际渲染，不直接露原值。
+            enumLabels: {
+              pet_decide: '由鱼自主决定',
+              ask_user: '出发前先问我',
+              auto: '按天自动发车（旧模式）',
+            },
+            default: 'pet_decide',
+            'x-hot': true,
+          },
           'worlds.journey.askBeforeDepart': {
             type: 'boolean',
-            title: '出门等你点头',
-            description: '打开后她不会自己走，只在面板上按「让她出发」才动身。关着就一直自己走。',
+            title: '出门等你点头（旧开关）',
+            description: '老配置的兼容开关：只在没设「发车模式」时生效，打开等同于「出发前先问我」。已经选过发车模式的以模式为准。',
             'x-hot': true,
           },
           'worlds.journey.beatGap': {
@@ -560,6 +770,108 @@ export function journeyConfigGroups(): ConfigGroup[] {
             maximum: 52,
             'x-suffix': '周',
           },
+          'worlds.journey.waitMode': {
+            type: 'boolean',
+            title: '等你模式（陪玩留存）',
+            description: '默认关（按世界日历算天数）。打开后改按你实际在线陪过的「有效日」判一城待够没有和出门周数，且待够或打算回家先预告明天、不悄悄直接走。',
+            default: false,
+            'x-hot': true,
+          },
+          'worlds.journey.waitDayMinMinutes': {
+            type: 'integer',
+            title: '有效陪伴日门槛',
+            description: '仅打开「等你模式」后生效：一个自然日累计在线满多少分钟才算陪她过完一天。调小适合晚间短玩，调大适合长期陪跑。',
+            minimum: 15,
+            maximum: 240,
+            default: 60,
+            'x-suffix': '分钟',
+            'x-hot': true,
+          },
+          'worlds.journey.weekdaySpotMode': {
+            type: 'string',
+            title: '工作日白天景点策略',
+            description: '默认正常逛地标（normal）。选闲逛占位（casual）工作日改逛日常街区、不耗核心景点且保留补记和照片；选仅三餐（meals_only）工作日不排白天景点。',
+            enum: ['normal', 'casual', 'meals_only'],
+            default: 'normal',
+            'x-hot': true,
+          },
+          'worlds.journey.spotSchedulingMode': {
+            type: 'string',
+            title: '景点排布模式',
+            description: '默认「由鱼自行排布（free）」：代码只排作息与三餐骨架，白天景点留白、由她看候选池自己排；「自动排满（auto）」沿用旧的固定排表。',
+            enum: ['free', 'auto'],
+            default: 'free',
+            'x-hot': true,
+          },
+          'worlds.journey.returnHomeMode': {
+            type: 'string',
+            title: '回家方式',
+            description: '默认先问你（ask）：准备回家或被叫回时先问你选「真实在途走回程（travel）」还是「立刻飞回一步到家（instant）」；选 travel 则默认真实在途不瞬移；选 instant 则默认立刻飞回。',
+            enum: ['ask', 'travel', 'instant'],
+            default: 'ask',
+            'x-hot': true,
+          },
+        },
+      },
+    },
+    {
+      id: 'journey.schedule',
+      owner: `world:${JOURNEY_ID}`,
+      schema: {
+        type: 'object',
+        title: '作息与三餐时间',
+        description: '她每天几点起床、几点睡、三顿饭什么时候吃。改完保存即生效；时间会按起床→早饭→午饭→晚饭→睡觉的顺序自动顺延，不会倒挂。',
+        properties: {
+          'worlds.journey.wakeHour': {
+            type: 'number',
+            title: '起床时间（点）',
+            description: '默认 7。允许 4 到 11，支持 0.5 小时步长（手改配置也认 07:30 这种 HH:MM 写法）。',
+            minimum: 4,
+            maximum: 11,
+            multipleOf: 0.5,
+            default: 7,
+            'x-hot': true,
+          },
+          'worlds.journey.sleepHour': {
+            type: 'number',
+            title: '睡觉时间（点）',
+            description: '默认 23。允许 20 到 26，24 到 26 表示次日 00:00 到 02:00；填 0 到 2 会自动折算成次日。',
+            minimum: 20,
+            maximum: 26,
+            multipleOf: 0.5,
+            default: 23,
+            'x-hot': true,
+          },
+          'worlds.journey.breakfastHour': {
+            type: 'number',
+            title: '早饭时间（点）',
+            description: '默认 7.5。会自动排在起床之后，并与午饭留出间隔。',
+            minimum: 4,
+            maximum: 12,
+            multipleOf: 0.5,
+            default: 7.5,
+            'x-hot': true,
+          },
+          'worlds.journey.lunchHour': {
+            type: 'number',
+            title: '午饭时间（点）',
+            description: '默认 12.5。会自动排在早饭之后，并与晚饭留出间隔。',
+            minimum: 10,
+            maximum: 16,
+            multipleOf: 0.5,
+            default: 12.5,
+            'x-hot': true,
+          },
+          'worlds.journey.dinnerHour': {
+            type: 'number',
+            title: '晚饭时间（点）',
+            description: '默认 18.5。会自动排在午饭之后、睡觉之前。',
+            minimum: 16,
+            maximum: 22,
+            multipleOf: 0.5,
+            default: 18.5,
+            'x-hot': true,
+          },
         },
       },
     },
@@ -580,7 +892,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.moneyEnabled': {
             type: 'boolean',
             title: '记花销',
-            description: '打开才累计交通、房费、三餐，并按余额/预算约束行程。关着一分不记，也不会按钱拦她出门；想让她根据自己在「模拟鱼生」里的经济情况决定出不出去，必须把「记花销」和下面的「旅行花她的钱」同时打开。',
+            description: '打开才累计交通、房费、三餐，并按可用旅费分档（低于门槛不出门、达到门槛才肯短途/长途/远行）约束行程。关着一分不记，也不会按钱拦她出门；读她的旅费分档只需打开这一项，不再要求同时打开「旅行花她的钱」。',
             'x-hot': true,
           },
           'worlds.journey.hasLicense': {
@@ -591,15 +903,49 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.payFromLife': {
             type: 'boolean',
             title: '旅行花她的钱',
-            description: '关掉（默认）= 这趟你请：绝不扣她的钱包，也不拿她的余额卡预算，面板会标成你请客照记花销。'
-              + '打开 = 路费房费每笔从她在「模拟鱼生」的钱包里扣，她会根据自己的经济情况决定出不出去、去多远——必须把上面的「记花销」和这一项同时打开才会生效（只开一项不会扣钱，也不会按余额拦她出门）。'
-              + '你修改后的选择会随存档记住，后续版本更新不会改回默认；要装了「模拟鱼生」才生效，没装就走这里自己的预算。',
+            description: '只决定谁掏钱，是否出门看旅费分档：关掉（默认）= 这趟你请，绝不扣她的钱包、面板标成你请客照记花销，但装了她生活层时仍按她广播的可用旅费分档决定愿不愿意出门。'
+              + '打开 = 路费房费每笔从她在「模拟鱼生」的钱包里扣（需同时打开「记花销」才会扣）。'
+              + '你修改后的选择会随存档记住，后续版本更新不会改回默认；要装了「模拟鱼生」才有生活层钱包可扣，没装就走这里自己的预算或按不拦处理。',
             'x-hot': true,
           },
           'worlds.journey.budget': {
             type: 'integer',
             title: '预算（可留空）',
-            description: '0 = 不限。见底后她走近处、不坐飞机，再紧就在当地打几天短工攒路费。填多少，决定她能走多远。',
+            description: '0 = 不限。见底后她走近处、不坐飞机，再紧就在当地打几天短工攒路费。填多少，决定她能走多远；装了生活层时优先按她广播的可用旅费分档。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willingnessEnabled': {
+            type: 'boolean',
+            title: '按旅费分档决定愿不愿意出门',
+            description: '默认打开：按她手头可用旅费（模拟鱼生的 travelAllowance，读不到时退回手填预算；广播超过 30 分钟未更新按未知处理）分 stay/near/short/long/far 五档决定出不出门、接不接约；与「谁掏钱」独立，请客只影响扣款。记账关着时不会生效。',
+            'x-hot': true,
+          },
+          'worlds.journey.willStayFloor': {
+            type: 'integer',
+            title: '宅家门槛（元）',
+            description: '默认 1000，填 0 等于关闭分档。可用旅费低于它时不出门、不接约也不发约，先攒钱或请对方先补差额。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willShort': {
+            type: 'integer',
+            title: '短途门槛（元）',
+            description: '默认 3000。达到它才肯走 ≤3 天、≤600km、不坐飞机的短期游；此前 1000–2999 只够周边微旅行且不发/不接跨城约。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willLong': {
+            type: 'integer',
+            title: '长途门槛（元）',
+            description: '默认 6000。达到它才走 ≤7 天、≤2500km 的国内长途（单趟开销不超过可用旅费一半）。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willFar': {
+            type: 'integer',
+            title: '远行门槛（元）',
+            description: '默认 12000。达到它才放开跨境/远洋/飞机，仍受既有余额档位与不坐飞机规则约束。',
             minimum: 0,
             'x-suffix': '元',
           },
@@ -645,48 +991,24 @@ export function journeyConfigGroups(): ConfigGroup[] {
           },
           'worlds.journey.meetUrl': {
             type: 'string',
-            title: '碰面（老服兼容地址）',
-            /*
-             * 2026-11-04 Mr.Q：有人说「加群才能用这个功能」。
-             *
-             * 其实不用 —— 这个地址就是个普通的 HTTP 接口，谁都能自己起一个。
-             * 原文案只写「填群主给的地址」，等于默认了"你得先有个群"。
-             * （2026-11-14：服务端源码不随包发布，文案里不再引导「自己搭」，见 README。）
-             *
-             * 顺带修掉：原文案里的 `**…**` 是 markdown，而设置页不解析 markdown，
-             * 用户看到的是两个星号本身。这个界面里只有纯文本。
-             */
-            /*
-             * 2026-11-05 改口径：以前这段让人「自己起一个」，而实际上作者一直在跑一台公共的。
-             * 矛盾很清楚 —— 每个人都自建，就永远碰不到人，「联机」只剩自己跟自己。
-             *
-             * 现在把公共地址摆在最前面（一键可用），自建降为「不想被别人看见」的选项。
-             * **默认值仍然是空**：不替用户决定「把宠物名和行踪放进公共池」这件事。
-             * 设置页不解析 markdown，所以这段是纯文本，不要写星号和换行。
-             */
-            description: '若上方 Hub 总服留空，可填老服碰面地址，她到站就能看见同城同时段还有谁。'
-              + '老服公共地址：https://cooppetsjourney.top —— 填上就能碰上别人的桌宠，不用自己搭。'
-              /*
-               * 2026-11-13：读者报「名片一直填不了」「约鱼发不出去」。
-               * 查下来是这一栏漏了 https:// 时 fetch 直接抛，被压成「没连上碰面服务器」——
-               * 代码那边已经会自己补、也会说清原因；文案这边补两句，让人一开始就填对。
-               */
+            title: '碰面（自建 / 兼容备用地址）',
+            description: '公共老服已迁往上方 Hub 总服（https://hub.cooppetsjourney.top），新接入请直接填写 Hub 总服地址；本栏仅留作自建碰面服或旧配置兼容备用。'
+              + '若上方 Hub 总服留空而此处仍填着旧公共老服域名，客户端会自动平滑切到公共 Hub 总服；若填写自建私有地址则仍连接自建服。'
               + '只填域名也行，前面的 https:// 会自动补上；地址粘错了（多了 /sight/xxx、带了 ? #）也会自动剪掉。'
-              + '这一栏同时管「碰到别的鱼」和「名片」—— 名片存在服务器上，这一栏空着就存不了。'
-              + '不想被别人看见就留空 —— 照常旅行，只是永远一个人。'
-              + '不填＝照常旅行，只是永远一个人，其它功能一点不受影响。'
-              + '填了之后会被别人看到的是：宠物名、在哪座城、这个时段在干嘛 —— 只给同城同时段的人看，'
-              + '24 小时过期，只能看不能聊；反过来，你在这边也会被别人看见。'
-              + '填好之后面板上会多一行「同城还有几个人」；她到站那天会顺口提一句这一带还有谁；'
-              + '要是跟人约好一起走，面板上还能看到「跟谁、还剩几天」。'
-              + '填完不用重启，下次到站就生效。'
-              + '只有你一个人用的时候，「谁也在这儿」那句永远不出现，那是正常的 —— 不是坏了。',
+              + '不想被别人看见就两栏都留空 —— 照常旅行，只是永远一个人，其它功能一点不受影响。',
             default: '',
           },
           'worlds.journey.diaryEnabled': {
             type: 'boolean',
             title: '启用旅行日记',
             description: '关闭后不再提醒她写旅行日记，也不再通过 journey_diary_write 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+            default: true,
+            'x-hot': true,
+          },
+          'worlds.journey.updateNoticeEnabled': {
+            type: 'boolean',
+            title: '更新播报',
+            description: '扩展更新后，下次聊天时顺嘴提一句这次更新的变化；线上有新版本时也会温和提醒一次（不催促）。关闭后两种都不播报。',
             default: true,
             'x-hot': true,
           },
@@ -719,6 +1041,13 @@ export function journeyConfigGroups(): ConfigGroup[] {
         title: '照片',
         description: '只影响她自己写的那句画面描述。地点、时段、天气这些事实仍由程序定，改这里不会让照片偏离她真看到的。',
         properties: {
+          'worlds.journey.imageEnabled': {
+            type: 'boolean',
+            title: '启用旅行出图（环游世界）',
+            description: '总开关，只管出门旅游途中（traveling / staying）的自动留影与 journey_photo；关掉后旅途不再自动拍、journey_photo 也会拒绝。在家时只要模拟鱼生在线，拍照一律用模拟鱼生的 life_photo（由它自己的 imageEnabled 与留影策略管），两边互不串闸。',
+            default: true,
+            'x-hot': true,
+          },
           'worlds.journey.imagePromptLang': {
             type: 'string',
             title: '画面描述用哪种语言',
@@ -738,10 +1067,17 @@ export function journeyConfigGroups(): ConfigGroup[] {
             enum: ['template', 'auto'],
             default: 'template',
           },
+          'worlds.journey.offlineBackfillPhoto': {
+            type: 'boolean',
+            title: '开机补拍错过景点照片',
+            description: '打开（默认）时，离线错过当天白天景点会在上线补记时顺手补拍一张白天留影（方案 A 改为附带留影机会）；关掉则只补文字不补图。',
+            default: true,
+            'x-hot': true,
+          },
           'worlds.journey.promptAutoSwitch': {
             type: 'boolean',
             title: '切换生图模型时自动套用对应提示词方案',
-            description: '开启后，当你在「生图设置」切换生图模型或服务商（如从 Kolors 切到千问、豆包或 ComfyUI）时，自动先备份当前提示词并套用对应模型的提示词方案。',
+            description: '开启后，当你在「生图与提示词」切换生图模型或服务商（如从 Kolors 切到千问、豆包或 ComfyUI）时，自动先备份当前提示词并套用对应模型的提示词方案（外部提示词中心模式下休眠）。',
             default: true,
             'x-hot': true,
           },
@@ -757,7 +1093,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.allowModelEditPrompts': {
             type: 'boolean',
             title: '允许模型在对话中直接管理生图提示词与多模型方案',
-            description: '开启后允许她通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在面板「提示词」页签自由编辑，每轮可节省约 2,700 token。',
+            description: '开启后允许她通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在「生图与提示词」面板自由编辑（外部中心模式下写通道自动锁定），每轮可节省约 2,700 token。',
             default: false,
           },
         },
@@ -797,4 +1133,26 @@ export function journeyConfigGroups(): ConfigGroup[] {
       },
     },
   ];
+}
+
+/**
+ * 发车模式的唯一解析口（单 41）。显式 `departMode` 优先；老配置没这一格时
+ * 按 `askBeforeDepart` 折算：开过「出门等你点头」＝「出发前先问我」，否则由鱼自主决定。
+ */
+export function resolveDepartMode(
+  cfg: Pick<JourneyConfigSection, 'departMode' | 'askBeforeDepart'>,
+): 'pet_decide' | 'ask_user' | 'auto' {
+  const explicit = cfg.departMode;
+  if (explicit === 'pet_decide' || explicit === 'ask_user' || explicit === 'auto') return explicit;
+  return cfg.askBeforeDepart === true ? 'ask_user' : 'pet_decide';
+}
+
+/** 单 41 退修：发车模式中文选项（面板/设置页实际渲染用，内部值只在 value 里）。 */
+export const DEPART_MODE_OPTIONS: readonly { value: 'pet_decide' | 'ask_user' | 'auto'; label: string }[] = [
+  { value: 'pet_decide', label: '由鱼自主决定' },
+  { value: 'ask_user', label: '出发前先问我' },
+  { value: 'auto', label: '按天自动发车（旧模式）' },
+];
+export function departModeLabel(mode: 'pet_decide' | 'ask_user' | 'auto'): string {
+  return DEPART_MODE_OPTIONS.find((o) => o.value === mode)?.label ?? '由鱼自主决定';
 }

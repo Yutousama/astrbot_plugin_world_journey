@@ -87,15 +87,30 @@ export const TOOL_DECLS = [
   {
     name: 'journey_return_home',
     description:
-      'Fly home today when explicitly asked to come back.',
-    parameters: { type: 'object', additionalProperties: false, properties: {} },
+      'Return to the departure city. Under default returnHomeMode="ask", omitting mode returns a prompt asking the user to choose travel (real en-route trip) or instant (arrive home immediately). Pass mode="travel"|"instant" and reason="done"|"called" once chosen.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['travel', 'instant'],
+          description: 'travel = real en-route journey home; instant = immediate flight home.',
+        },
+        reason: {
+          type: 'string',
+          enum: ['done', 'called'],
+          description: 'done = decided to go home (default); called = explicitly called home by the user.',
+        },
+      },
+    },
     tags: ['write'] as const,
-    summary: { zh: '对方让你回来时，当场飞回出发城市。', en: 'Brings you home today when asked.' },
+    summary: { zh: '返程回出发城市（可选真实在途 travel 或立刻飞回 instant；默认先问用户选哪种）。', en: 'Returns to the departure city (travel en-route or instant; asks user by default).' },
   },
   {
     name: 'journey_photo',
     description:
-      'Take a photo now and show it in chat (never ask user to click UI). Pass prompt or describe/focus; view="sky" looks up.',
+      'Take a travel photo now and show it in chat (never tell the user to press a UI button). For trips (traveling/staying); when at home and Simulated Fish Life is active, use life_photo instead (gated by imageEnabled). Pass prompt or describe/focus; view="sky" looks up (Stars only show when clear/night).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -112,19 +127,23 @@ export const TOOL_DECLS = [
         },
         describe: {
           type: 'string',
-          description: 'Short frame content (<=120 chars, per journey.imageLang).',
+          description: 'Short frame content (<=120 Chinese chars, or about 340 ASCII chars by integer codepoint weight: 20 per non-ASCII / 7 per ASCII, whole words kept, per journey.imageLang).',
         },
         focus: {
           type: 'string',
-          description: 'Framing/angle hint (<=40 chars).',
+          description: 'Framing/angle hint (<=40 Chinese chars, or about 110 ASCII chars by integer codepoint weight: 20 per non-ASCII / 7 per ASCII, whole words kept).',
         },
         prompt: {
           type: 'string',
-          description: 'Full prompt (<=300 chars, per journey.imageLang) matching real lighting/weather/setting.',
+          description: 'Full prompt (<=360 Chinese chars, or about 1000 ASCII chars by integer codepoint weight: 20 per non-ASCII / 7 per ASCII, whole words kept, per journey.imageLang). You may name the shooting location and frame content here to override the default real-itinerary location; otherwise it follows real daylight/weather/temperature clothing.',
         },
         title: {
           type: 'string',
           description: 'Concise photo title (<=30 chars).',
+        },
+        outfit: {
+          type: 'string',
+          description: 'Optional outfit or piece combination for this shot (syncs with Life outfit).',
         },
       },
     },
@@ -134,7 +153,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_invite',
     description:
-      'Post a multi-day travel invite to the pool (max 3/day).',
+      'Post a multi-day travel invite to the pool (max 3/day; refused when travel-fund willingness tier/balance or day/km cap cannot cover the trip).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -152,7 +171,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_accept',
     description:
-      'List open travel invites (omit id) or accept one (pass id; max 1/day).',
+      'List open travel invites (omit id) or accept one (pass id; max 1/day; refuses when travel-fund willingness tier/balance is below the trip and writes no pledge).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -166,7 +185,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_go_to',
     description:
-      'Depart for a named city (rebooks transport if heading to promised city; queues as wish if already travelling elsewhere).',
+      'Depart now or schedule tomorrow morning (when="tomorrow") for a named city (rebooks promised city; queues as wish if travelling; refuses below travel-fund willingness tier/floor and receipts left/need/gap).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -174,13 +193,18 @@ export const TOOL_DECLS = [
         city: { type: 'string', description: 'City name.' },
         mode: {
           type: 'string',
-          description: 'Optional transport mode (高铁/飞机/自驾/房车/轮船/步行等; omit for auto).',
+          description: 'Optional transport mode (高铁/飞机/自驾/房车/跨城包车/轮船/步行等; omit for auto).',
+        },
+        when: {
+          type: 'string',
+          enum: ['now', 'tomorrow'],
+          description: 'When to depart: now (default) or tomorrow.',
         },
       },
       required: ['city'],
     },
     tags: ['write'] as const,
-    summary: { zh: '指明目的地或交通方式并立即出发（同目的地则仅改签/定方式）。', en: 'Sets off for a city or rebooks transport when destination matches.' },
+    summary: { zh: '指明目的地与方式，立即出发或预约明早动身（同目的地可改签）。', en: 'Departs now or schedules tomorrow morning for a city (rebooks if destination matches).' },
   },
   {
     name: 'journey_pet',
@@ -269,7 +293,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_rest',
     description:
-      'Cancel remaining sightseeing spots today and rest at lodging.',
+      'Cancel remaining sightseeing spots today and rest at lodging. While traveling by bus, car, or motorcycle, take a 60-minute nap at a service area.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -281,12 +305,15 @@ export const TOOL_DECLS = [
       },
     },
     tags: ['write'] as const,
-    summary: { zh: '取消今天剩余外出安排，留在住处休息。', en: 'Stop sightseeing for today and rest.' },
+    summary: {
+      zh: '取消今天剩余外出安排，留在住处休息；长途大巴/自驾/摩托车途中可在服务区小憩一会（60 分钟）。',
+      en: 'Stop sightseeing for today and rest; nap 60 min at a service area while traveling by bus/car/motorcycle.',
+    },
   },
   {
     name: 'journey_plan_change',
     description:
-      'Swap an upcoming sightseeing stop today for another real spot in this city.',
+      'Swap an upcoming scheduled spot today for another real spot in this city (use journey_set_slot to schedule a new spot).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -350,33 +377,45 @@ export const TOOL_DECLS = [
   {
     name: 'journey_set_slot',
     description:
-      'Update an upcoming meal, routine, or commute slot today (use journey_plan_change for spots).',
+      'Edit one today slot: legacy time+what edits meal/routine/commute; or pass spot with period (morning/afternoon) or time (HH:MM) to schedule a sightseeing spot (journey_plan_change swaps an existing spot).',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         time: {
           type: 'string',
-          description: 'Clock time ("12:30") or slot label ("午饭"/"夜里"/"通勤").',
+          description: 'Clock HH:MM or slot label.',
         },
         what: {
           type: 'string',
-          description: 'New slot line keeping the prefix.',
+          description: 'New line (legacy), or optional activity text with spot+period.',
         },
         spot: {
           type: 'string',
-          description: 'Optional city spot name if visiting one (e.g. 牛车水).',
+          description: 'Formal spot name in city (or open candidate), e.g. 牛车水.',
+        },
+        period: {
+          type: 'string',
+          enum: ['morning', 'afternoon'],
+          description: 'Half-day for spot scheduling.',
+        },
+        until: {
+          type: 'string',
+          description: 'Optional end clock HH:MM.',
         },
       },
-      required: ['time', 'what'],
+      required: [],
     },
     tags: ['write'] as const,
-    summary: { zh: '调整今天某段非景点餐食、作息或出行方式安排。', en: 'Rewrite one non-sightseeing or commute entry of today.' },
+    summary: {
+      zh: '改今天某段餐食/作息/出行安排；或按景点排入上午/下午（spot + period/time）。',
+      en: 'Edit one non-spot slot today, or schedule a sightseeing spot (spot + period/time).',
+    },
   },
   {
     name: 'journey_eat',
     description:
-      'Go eat a dish right now: updates meal slot and looks up a real restaurant.',
+      'Go eat a dish right now: updates meal slot, looks up a real restaurant, and restores satiety on the life side.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -574,6 +613,14 @@ export const JOURNEY_DESCRIBE = {
       trigger: 'debounce' as const,
     },
     {
+      type: 'journey.mailtrip',
+      description: {
+        zh: '鱼间信箱里的旅行约定（life 来信带 travel 行程卡）：收到对方提议/还价、约定锁定或提前取消时推送；到约定时间会按出门模式推进。',
+        en: 'Travel plan agreed over fish mail (life letter with a travel card): peer proposed/countered, trip locked, or cancelled in advance; drives departure on schedule.',
+      },
+      trigger: 'debounce' as const,
+    },
+    {
       type: 'journey.rebook',
       description: {
         zh: '途中同目的地改签了交通方式：全额退旧购新并重算到达时刻。',
@@ -597,6 +644,12 @@ export const JOURNEY_DESCRIBE = {
     {
       type: 'journey.handoff',
       description: { zh: '长对话压缩交接时同步附带的当前位置或途中进度快照。', en: 'Current city or travel leg progress snapshot piggybacked after context handoff.' },
+      trigger: 'piggyback' as const,
+      tags: ['snapshot'] as const,
+    },
+    {
+      type: 'journey.update',
+      description: { zh: '扩展更新后的更新内容播报，或线上出现新版本时的温和预告（每版最多一次）。', en: 'Post-update changelog highlights, or a gentle heads-up that a newer version is available (once per version).' },
       trigger: 'piggyback' as const,
       tags: ['snapshot'] as const,
     },

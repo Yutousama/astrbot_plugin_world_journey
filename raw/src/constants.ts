@@ -109,7 +109,10 @@ export const MEET_WAIT_WINDOW_MS = 3 * 86_400_000;
  * 1x 下对应 12 小时真实时间，4x 下对应 3 小时真实时间，24x 下对应 30 分钟真实时间。
  * 正常巡检间隔（最多推进 15 分钟世界时间）远低于此门限，不会误扣。
  */
-export const PLEDGE_OFFLINE_THRESHOLD_MS = 12 * 3_600_000;
+/** 单 41：门槛从 12h 降到 2h，每天 8h 关机也能折算进约定窗口。 */
+export const PLEDGE_OFFLINE_THRESHOLD_MS = 2 * 3_600_000;
+/** 发起方认领宽限（真实 UTC）：刚接单那一小会儿 profile 尚未回写，不误判 bailed。 */
+export const PARTY_CLAIM_GRACE_MS = 90 * 60_000;
 
 /**
  * 她问出口的那件事，等多久算没人答。
@@ -201,6 +204,16 @@ export const MEET_RETRY_GAP_MS = 30 * 60_000;
 export const REPORT_RETRY_MS = [60_000, 3 * 60_000, 10 * 60_000] as const;
 /** 一个地方待几天。骨架阶段 2-4 天，之后可以按城市大小调。 */
 export const STAY_DAYS_MIN = 2;
+
+/**
+ * 一条同行邀约最多凑几只鱼（含发起者自己）。
+ *
+ * 2026-12-11 Mr.Q：「以前决定过的一次旅游最多六个鱼，可是现在变成只要一个鱼接单就直接出发了」。
+ * 客户端早就没有这个常量了（只剩两处注释在引用 `MAX_PARTY`），所以「接满」这件事
+ * 一直没人判 —— 第一只鱼接下，她就当天收拾东西动身，剩下四个位置形同虚设。
+ * 上限归服务端管，这里只用它决定「要不要现在就动身」。
+ */
+export const PARTY_MAX = 6;
 export const STAY_DAYS_MAX = 4;
 /**
  * 当地几点决定「今天走不走」。

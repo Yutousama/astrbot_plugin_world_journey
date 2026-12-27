@@ -468,6 +468,13 @@ export function modeIdOf(word: string): ModeId | null {
   return null;
 }
 
+/** 识别用户或模型点名要走第三方「跨城包车」。 */
+export function isCrossCityCharterWord(word: string): boolean {
+  const s = (word ?? '').trim();
+  if (!s) return false;
+  return /(?:跨城)?包车|cross[\s_-]*city[\s_-]*charter|\bcharter\b/i.test(s);
+}
+
 /** 从用户或她点名的交通方式词中提取舱位偏好（如「主题游轮」「海景游轮」「全景观光专列」「房车」「内河游轮」）。 */
 export function seatHintOf(word: string): string | null {
   const s = (word ?? '').trim();
@@ -504,6 +511,17 @@ export function roadText(  modeId: string, idx: number, leg: Journey, from: City
   switch (modeId) {
     case 'car':
     case 'motorcycle':
+      if (modeId === 'car' && (leg.crossCityCharter || leg.seatId === 'cross-city-charter')) {
+        if (idx === 0) return night
+          ? `包车师傅稳稳赶着夜路往${to.name}去，进服务区停了十分钟歇脚接热水。${route}，${tail}`
+          : `包车一路顺畅，沿途窗外的地貌慢慢换了模样，中途在服务区稍作歇脚。${route}，${tail}`;
+        if (idx === 1) return night
+          ? `夜色里包车还在往前跑，后座靠着歇了会儿，对面偶尔掠过几束车灯。${tail}`
+          : `在路边服务区歇了会顺道垫了口热的，包车继续沿着公路往${to.name}方向走。${tail}`;
+        return night
+          ? `夜路上前头路牌已经指着${to.name}了，包车快开到这一程终点。${tail}`
+          : `窗外路牌已经写着${to.name}的方向，这一趟包车快到了。${tail}`;
+      }
       if (modeId === 'car' && (leg.seatId === 'campervan' || leg.seat === '房车自驾')) {
         if (idx === 0) return night
           ? `开进服务区营地停好房车，接上电桩，夜里风静，车厢暖灯很柔和。${route}，${tail}`
@@ -668,10 +686,26 @@ export function pilgrimNote(p: Pilgrim): string {
   return `这地方也出现在：${p.works.map((w) => `《${w.title}》——${w.scene}`).join('；')}`;
 }
 
+/**
+ * 同行提示（单 30 · 问题 #6）。
+ *
+ * `withUser === true` 时返回明确包含「我们在一块儿」的同行提示，供所有主动消息与说说提示出口
+ * 统一拼入；`withUser === false` 时严格返回空串，确保单人旅行提示里绝不出现「我们在一块儿」。
+ */
+export function withUserTogetherNote(withUser: boolean): string {
+  return withUser
+    ? '（我们在一块儿：发说说和主动消息时自然带上「我们在一块儿」或「我们」，按两人同行的口吻叙述）'
+    : '';
+}
+
 export function beatText(
   city: City, plan: DayPlan, kind: string, at: number, what: string, pilgrim?: Pilgrim,
+  /** 单 2.21 Bug-2：补发时报**实际当地时刻**，避免 16:09 还说「十四点半」；滞后 ≥15 分钟括注原定时刻。 */
+  actualLocalHour?: number,
 ): string {
-  const head = `${city.name}，当地 ${fmtHour(at)}。`;
+  const head = typeof actualLocalHour === 'number' && Number.isFinite(actualLocalHour)
+    ? `${city.name}，当地 ${fmtHour(actualLocalHour)}。${actualLocalHour - at >= 0.25 ? `（原定 ${fmtHour(at)}）` : ''}`
+    : `${city.name}，当地 ${fmtHour(at)}。`;
   /*
    * 正文里自带的钟点跟这一格对不上，先剥掉（2026-11-17）。
    *
@@ -721,6 +755,34 @@ export function beatText(
     default:
       return tidy(what);
   }
+}
+
+/**
+ * 一格自由作息里是不是在说「吃饭」。
+ *
+ * 只认明确入口的词，不认「汤」「茶」这类会误伤的字（泡汤、茶馆听评弹都不是吃饭）。
+ * 用途：`kind === 'beat'` 的格子在 `advanceBeats` 里补一张饱腹条子；读条期间餐食 beat
+ * 仍放行，非餐食自由 beat 与 hotel/night 一样避让（单 28 复验 R2）。
+ */
+export const MEAL_LIKE_TEXT = /吃|饭|餐|面馆|米粉|粉店|火锅|烧烤|小吃|夜宵|早点|馄饨|饺子|包子|盖饭|粥铺|大排档/;
+
+/**
+ * 自由作息格里「小憩一下」的说法（单 5）。
+ *
+ * 不认裸「睡」字 —— `sleep` 是日程节点，精力归 life 主导，journey 不补。
+ */
+export const REST_LIKE_TEXT = /小憩|打个盹|打盹|眯一会儿|歇一会儿|休息一下|午睡|睡会儿/;
+
+/**
+ * 单 28：life 读条（occupiesPlace / asleepUntil）期间要避让的非餐食节拍。
+ * 这些节点读条中不推、不推进 lastBeatKey，等忙完下一拍按届时真实状态合成。
+ */
+const DEFER_ON_LIFE_BUSY = new Set<string>(['hotel', 'night', 'activity', 'commute', 'sunrise']);
+
+/** 这一拍是否应在 life 读条期间避让（非餐食自由 beat 也算可延后）。 */
+export function shouldDeferBeatOnLifeBusy(b: { kind: string; what?: string }): boolean {
+  if (DEFER_ON_LIFE_BUSY.has(b.kind)) return true;
+  return b.kind === 'beat' && !MEAL_LIKE_TEXT.test(b.what ?? '');
 }
 
 /** 模拟鱼生公开广播的睡眠、正在进行的动作与五条需求快照结构。 */
@@ -784,5 +846,23 @@ export function pledgeWaitDays(
   if (!Number.isFinite(ms)) return 0;
   const waitedMs = Math.max(0, now.getTime() - ms - Math.max(0, p.pausedWaitMs ?? 0));
   return Math.max(0, Math.floor(waitedMs / 86_400_000));
+}
+
+const DAILY_ERRAND_PLACE_RE = /超市|菜场|菜市场|农贸市场|生鲜店|生鲜超市|便利店|商场|购物中心|商圈|百货|药店|医院|诊所|快递|驿站|银行|理发|发廊|洗车|加油站|楼下|附近|家门口|小区里|食堂|餐厅|饭馆|小吃店|奶茶|咖啡店|咖啡馆|早餐店|面馆|夜市|大排档/;
+const DAILY_FOOD_PLACE_RE = /食堂|餐厅|饭馆|小吃店|奶茶|咖啡店|咖啡馆|早餐店|面馆|夜市|大排档/;
+
+/**
+ * 在城市匹配与景点匹配都落空之后调用：
+ * 识别「超市 / 菜场 / 便利店 / 商场 / 附近 / 食堂 / 咖啡」等日常去处，
+ * 避免继续把旅游城市表或 8 个景点名单甩给她，改为指路 `journey_set_slot` / `journey_eat` / `journey_taste`。
+ */
+export function dailyErrandHint(rawPlace: string): string | null {
+  const s = String(rawPlace ?? '').trim();
+  if (!s || !DAILY_ERRAND_PLACE_RE.test(s)) return null;
+  const actText = /^[去到回逛进买吃喝]/.test(s) ? s : `去${s}`;
+  const foodTip = DAILY_FOOD_PLACE_RE.test(s)
+    ? '；如果已经点好/吃上了想记一笔吃的，直接用 `journey_eat` 或 `journey_taste`'
+    : '；要是顺便买了喝吃了东西，也可以用 `journey_eat` 或 `journey_taste` 记下口味';
+  return `「${s}」属于日常去处，不需要换城市、也不用硬挑景区景点。要登记进今天的安排，直接调用 \`journey_set_slot\`，把 \`time\` 填成比当前当地时刻晚一点的钟点（例如 \`"16:00"\` 或 \`"19:30"\`）、\`what="${actText}"\` 写进日程就行${foodTip}。`;
 }
 

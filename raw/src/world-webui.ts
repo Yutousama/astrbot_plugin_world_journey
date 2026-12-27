@@ -10,7 +10,7 @@ import { hostname } from 'node:os';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp, StoragePart,
 } from 'cortico/core/types.ts';
-import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
+import { JOURNEY_ID, journeyConfigGroups, resolveDaySchedule, resolveDepartMode, departModeLabel, DEPART_MODE_OPTIONS, type JourneyConfigSection } from './config.ts';
 import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
@@ -45,6 +45,7 @@ import {
   reportFootprint, reportSignpost, fetchStatus, paceGap,
   putCard, fetchCards, EMPTY_BOARD,
   putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, normalizeMeetTargets, explainNet,
+  PUBLIC_HUB_URL, resolveEffectiveHubUrl,
   sendInvite, listInvites, myTakenInvites, acceptInvite, inviteLine,
   type MeetOptions,
 } from './meet.ts';
@@ -53,7 +54,7 @@ import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
 import { hotelNightOptions, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch } from './state.ts';
+import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type OwnerPlanSegment } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -219,14 +220,9 @@ export const webUiMethods: Record<string, any> = {
          * 「选一边、填那一边要的、保存」。
          */
         {
-          id: 'settings',
-          title: '生图设置',
-          description: '她拍的照片从哪儿出来：云端还是本地，点一边只填那一边。',
-        },
-        {
           id: 'prompts',
-          title: '生图提示词',
-          description: '多模型提示词方案管理、预览对比与历史回滚（原作者：frost77r）。',
+          title: '生图与提示词',
+          description: '生图后端参数、多模型提示词方案管理、提示词中心预览与历史回滚（含原作者 frost77r 模块化方案）。',
         },
       ],
       invoke: (panel, method, args) => this.panelInvoke(panel, method, args),
@@ -242,6 +238,7 @@ export const webUiMethods: Record<string, any> = {
           { name: 'journey.status', description: '当前状态与所在城市。' },
           { name: 'journey.now', description: '她现在在哪、这个点该做什么。' },
           { name: 'journey.withUser', description: '宠物主是否同行。' },
+          { name: 'journey.withUserNote', description: '同行规则行附注：开启一起走时为含「我们在一块儿」的同行提示，关闭时为空。' },
           { name: 'journey.beatGap', description: '路上的话有多密（0 = 一路安静）。' },
           { name: 'journey.home', description: '出发地。身体基准以它为参照；**不代表她的来历**（她不在那儿长大，提示词里明写了不许编）。' },
           { name: 'journey.homeFeel', description: '出发地那边的体感（干湿、风、海拔、温差），由城市数据算出来。' },
@@ -456,7 +453,7 @@ export const webUiMethods: Record<string, any> = {
       : { label: '听歌', state: 'offline', hint: '没在放歌，或者没装「一起听歌」。没放歌时灰的是正常的，不用管', };
 
     const lamps: WorldLamp[] = [weather, diary, photo, music];
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {
       const hubFix = normalizeHubUrl(hubRaw);
       const hubLamp: WorldLamp = hubFix.error
@@ -527,6 +524,12 @@ export const webUiMethods: Record<string, any> = {
       watermark: (c.imageWatermark ?? 'auto').trim() || 'auto',
       timeoutSec: Number(c.imageTimeoutSec) || 0,
       photoDir: (c.photoDir ?? '').trim(),
+      /*
+       * 提示词从哪儿来（IPC/1）。**只回一个字符串**，不回中心状态：
+       * 这份快照被 `bridge.readPrompts()` 每次读提示词都调一次，
+       * 而状态那一项要读发布包、算 sha256 —— 状态另有 `imagePromptCapabilities`。
+       */
+      promptSource: this.imagePromptSource(),
       hasKey: Boolean(this.imageKey()),
       keyInEnv: Boolean((this.opts.keys?.read?.(IMAGE_KEY_NAME) ?? '').trim()),
       note: backend.note,
@@ -581,6 +584,8 @@ export const webUiMethods: Record<string, any> = {
       /* 相册留不留当天的旧图（2026-11-20）。 */
       'imageKeepAll',
       'imageWatermark', 'imageTimeoutSec', 'photoDir',
+      /* 提示词来源（IPC/1）：builtin / center。默认 builtin，切过去要用户自己点。 */
+      'imagePromptSource',
     ]);
     /*
      * 三个类型分家。
@@ -639,6 +644,31 @@ export const webUiMethods: Record<string, any> = {
     if (typeof mark === 'string' && !['auto', 'off', 'crop'].includes(mark)) {
       throw new Error(`水印只能是 auto / off / crop，收到的是「${mark}」`);
     }
+    /*
+     * 提示词来源只有两档，而且**不会因为磁盘上出现了 v2 发布包就自己切过去**。
+     * 写进来一个认不出的值，表现是「照片突然全按另一套规则出」—— 静默、且很难查。
+     */
+    const src = clean.imagePromptSource;
+    if (typeof src === 'string' && !['builtin', 'center'].includes(src)) {
+      throw new Error(`提示词来源只能是 builtin / center，收到的是「${src}」`);
+    }
+
+    const prevSource: 'builtin' | 'center' = typeof this.imagePromptSource === 'function'
+      ? this.imagePromptSource()
+      : (this.cfg?.imagePromptSource === 'center' ? 'center' : 'builtin');
+    const nextSource: 'builtin' | 'center' = clean.imagePromptSource === 'center' || clean.imagePromptSource === 'builtin'
+      ? (clean.imagePromptSource as 'builtin' | 'center')
+      : prevSource;
+    if (nextSource === 'center') {
+      const styleChanged = (clean.imageStyle !== undefined && clean.imageStyle !== (this.cfg.imageStyle ?? '').trim())
+        || (clean.imageCast !== undefined && clean.imageCast !== (this.cfg.imageCast ?? '').trim())
+        || (clean.imageStyleCast !== undefined && clean.imageStyleCast !== (this.cfg.imageStyleCast ?? '').trim())
+        || (clean.imageMinimal !== undefined && clean.imageMinimal !== Boolean(this.cfg.imageMinimal))
+        || (clean.comfyNegative !== undefined && clean.comfyNegative !== (this.cfg.comfyNegative ?? '').trim());
+      if (styleChanged) {
+        throw new Error('PROMPT_MANAGED_EXTERNALLY: 提示词已切换到外部「生图提示词中心」，无法在中心模式下修改本地提示词或负向字段。');
+      }
+    }
 
     if (this.opts.persist) {
       this.opts.persist(clean);
@@ -661,7 +691,7 @@ export const webUiMethods: Record<string, any> = {
 
     const touchedBackend = ['imageProtocol', 'imagePreset', 'imageApi', 'imageModel', 'imageWorkflow']
       .some((k) => Object.hasOwn(clean, k));
-    if (touchedBackend && !opts?.skipAutoSwitch && !this.promptAutoSwitching && this.promptEditor) {
+    if (nextSource !== 'center' && touchedBackend && !opts?.skipAutoSwitch && !this.promptAutoSwitching && this.promptEditor) {
       queueMicrotask(() => { void this.maybeAutoSwitchPrompts('save-image-settings'); });
     }
 
@@ -692,11 +722,16 @@ export const webUiMethods: Record<string, any> = {
       const raw = args[0] && typeof args[0] === 'object' ? (args[0] as Record<string, unknown>) : {};
       const touchedBackend = ['imageProtocol', 'imagePreset', 'imageApi', 'imageModel', 'imageWorkflow']
         .some((k) => Object.hasOwn(raw, k));
-      if (touchedBackend && await this.maybeAutoSwitchPrompts('settings-save')) {
+      if (this.imagePromptSource() !== 'center' && touchedBackend && await this.maybeAutoSwitchPrompts('settings-save')) {
         return this.imageSettingsSnapshot();
       }
       return snap;
     }
+    if (method === 'imageSettings') return this.imageSettingsSnapshot();
+    /*
+     * **`imagePromptCapabilities` 也跨面板**：来源切换、后端能力与规则状态同一数据源。
+     */
+    if (method === 'imagePromptCapabilities') return this.centerCapabilitiesPayload();
     if (panel === 'settings') {
       if (method === 'imageSettings') return this.imageSettingsSnapshot();
       throw new Error(`生图设置没有这个方法：${method}`);
@@ -710,9 +745,24 @@ export const webUiMethods: Record<string, any> = {
           this.promptEditor.readState(),
           this.promptEditor.listProfiles({}),
         ]);
-        return { state, profiles: listed.profiles };
+        return {
+          state,
+          profiles: listed.profiles,
+          promptSource: this.imagePromptSource(),
+          imageSettings: this.imageSettingsSnapshot(),
+          capabilities: this.centerCapabilitiesPayload(),
+        };
       }
       if (method === 'profileDetail') return await this.promptEditor.listProfiles(first);
+      /*
+       * IPC/1：中心模式的只读预览与迁移导出。
+       *
+       * 放在写方法之前，是因为它们**在任何来源下都可用** ——
+       * builtin 用户也得能先把旧数据导出去看看，再决定切不切。
+       * `imagePromptPreview` 在 builtin 下会如实回 `PROMPT_MANAGED_EXTERNALLY`。
+       */
+      if (method === 'imagePromptPreview') return this.centerPromptPreview(first);
+      if (method === 'imagePromptExportLegacy') return this.promptLegacyExport();
       if (method === 'saveProfile') return await this.promptEditor.saveProfile(first);
       if (method === 'applyProfile') return await this.promptEditor.applyProfile(first);
       if (method === 'deleteProfile') return await this.promptEditor.deleteProfile(first);
@@ -725,6 +775,15 @@ export const webUiMethods: Record<string, any> = {
       if (method === 'moduleTemplate') return this.promptEditor.manageModuleTemplate(first);
       if (method === 'moduleValidate') return this.promptEditor.validateModules(first.document ?? first);
       if (method === 'modulePreview' || method === 'moduleTest') {
+        /*
+         * 来源是中心时，这两条必须**明确拒绝**，不能悄悄退回示例场景。
+         * 本地模块预览展示的是「按本地模块拼出来的正文」，而中心模式真正发出去的
+         * 是中心编译的结果 —— 让他看着一份不生效的预览点「测试生图」，
+         * 比直接说「这块现在不归这儿管」糟得多。
+         */
+        if (this.imagePromptSource() === 'center') {
+          throw new Error(`${this.promptManagedText()} 预览请用「生图提示词中心」的预览。`);
+        }
         const rawDoc = Object.hasOwn(first, 'document') ? first.document : (Array.isArray(args) ? args[0] : undefined);
         const cast = typeof first.cast === 'boolean' ? first.cast : (Array.isArray(args) ? args[1] : undefined);
         if (typeof cast !== 'boolean') throw new Error('请选择有人出镜或纯风景');
@@ -758,6 +817,7 @@ export const webUiMethods: Record<string, any> = {
             date: '2026-11-09',
             time: '16:00 (afternoon)',
             subject: 'ground',
+            outfit: '浅色针织衫配风衣',
           };
           return {
             ...compilePromptModules(document, sample, { cast, seed: sample.place, legacy: this.cfg }),
@@ -795,6 +855,7 @@ export const webUiMethods: Record<string, any> = {
             date: '2026-11-09',
             time: '16:00 (afternoon)',
             subject: 'ground',
+            outfit: '浅色针织衫配风衣',
           };
           return {
             ...compilePromptModules(document, sample, { cast, seed: sample.place, legacy: this.cfg }),
@@ -818,6 +879,144 @@ export const webUiMethods: Record<string, any> = {
       }
       if (method === 'replayGuide') {
         this.uiStore.resetGuide();
+        return this.uiSnapshot();
+      }
+      /**
+       * 保存「作息与三餐时间」（单 30）。
+       *
+       * 面板走自己的白名单落盘（`opts.persist`，不经过宿主 schema），同时更新活 cfg，
+       * 保存即生效；返回归一化结果与校验提示（倒挂顺延/越界钳制/非法回退都会说明）。
+       */
+      if (method === 'saveSchedule') {
+        const raw = args[0];
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('作息设置不是一组键值');
+        }
+        const input = raw as Record<string, unknown>;
+        const keys = ['wakeHour', 'sleepHour', 'breakfastHour', 'lunchHour', 'dinnerHour'] as const;
+        const labels: Record<typeof keys[number], string> = {
+          wakeHour: '起床时间', sleepHour: '睡觉时间', breakfastHour: '早饭时间',
+          lunchHour: '午饭时间', dinnerHour: '晚饭时间',
+        };
+        const defaults: Record<typeof keys[number], number> = {
+          wakeHour: 7, sleepHour: 23, breakfastHour: 7.5, lunchHour: 12.5, dinnerHour: 18.5,
+        };
+        const parseHour = (v: unknown): number | undefined => {
+          if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+          if (typeof v !== 'string') return undefined;
+          const s = v.trim();
+          if (!s) return undefined;
+          const hm = /^(\d{1,2}):(\d{2})$/.exec(s);
+          if (hm) {
+            const h = Number(hm[1]);
+            const m = Number(hm[2]);
+            return (Number.isFinite(h) && Number.isFinite(m) && h >= 0 && h <= 26 && m >= 0 && m < 60)
+              ? h + m / 60
+              : undefined;
+          }
+          const n = Number(s);
+          return Number.isFinite(n) ? n : undefined;
+        };
+        const clockText = (h: number): string => {
+          const norm = ((h % 24) + 24) % 24;
+          const whole = Math.floor(norm);
+          const mins = Math.round((norm - whole) * 60);
+          return `${String(mins === 60 ? (whole + 1) % 24 : whole).padStart(2, '0')}:${String(mins === 60 ? 0 : mins).padStart(2, '0')}${h >= 24 ? '（次日）' : ''}`;
+        };
+        const base = resolveDaySchedule(this.cfg);
+        const merged: Record<string, unknown> = { ...base };
+        const warnings: string[] = [];
+        for (const key of keys) {
+          if (!Object.hasOwn(input, key)) continue;
+          const rawVal = input[key];
+          if (rawVal === undefined || rawVal === null || (typeof rawVal === 'string' && rawVal.trim() === '')) continue;
+          const parsed = parseHour(rawVal);
+          if (parsed === undefined) {
+            warnings.push(`${labels[key]}输入不合法，已回退默认 ${clockText(defaults[key])}`);
+            merged[key] = defaults[key];
+            continue;
+          }
+          merged[key] = parsed;
+        }
+        const next = resolveDaySchedule(merged);
+        for (const key of keys) {
+          if (!Object.hasOwn(input, key)) continue;
+          const rawVal = input[key];
+          if (rawVal === undefined || rawVal === null || (typeof rawVal === 'string' && rawVal.trim() === '')) continue;
+          const parsed = parseHour(rawVal);
+          if (parsed === undefined) continue;
+          const requested = key === 'sleepHour' && parsed >= 0 && parsed <= 2 ? parsed + 24 : parsed;
+          if (Math.abs(requested - next[key]) > 0.001) {
+            warnings.push(`${labels[key]} ${clockText(requested)} 超出范围或与前后顺序冲突，已自动调整为 ${clockText(next[key])}`);
+          }
+        }
+        const patch: Record<string, unknown> = { ...next, schedule: { ...next } };
+        /* 单 33：景点排布模式开关（free/auto）随作息一起保存即生效。 */
+        let spotMode: 'free' | 'auto' | undefined;
+        if (Object.hasOwn(input, 'spotSchedulingMode')) {
+          const rawMode = String(input.spotSchedulingMode ?? '').trim();
+          if (rawMode === 'free' || rawMode === 'auto') spotMode = rawMode;
+          else throw new Error('景点排布模式只能是 free（由鱼自行排布）或 auto（自动排满）');
+        }
+        if (spotMode) patch.spotSchedulingMode = spotMode;
+        if (this.opts.persist) {
+          (this.opts.persist as unknown as (p: Record<string, unknown>) => void)(patch);
+        } else {
+          this.log?.warn('没有持久化通道，作息设置只改了内存，重启就没了。');
+        }
+        Object.assign(this.cfg, next, { schedule: { ...next } }, spotMode ? { spotSchedulingMode: spotMode } : {});
+        if (this.plan && this.st.phase === 'staying' && this.plan.shape === 'full') {
+          /*
+           * 当前这份表也按新作息重排，保存后立刻在「接下来」看到变化。
+           * 到达日保留原落地时刻，不在这里重排（下次重排自然按新作息）。
+           */
+          await this.rebuildPlan(this.worldNow(), 'full', 0, this.cityOrNull(this.st.hereId) ?? undefined);
+        }
+        const message = warnings.length
+          ? `已保存并生效；${warnings.join('；')}`
+          : '已保存并生效';
+        return {
+          ok: true, schedule: next, warnings, message,
+          ...(spotMode ? { spotSchedulingMode: spotMode } : {}),
+        };
+      }
+      /**
+       * 共同行程的增删（2026-12-05）。
+       *
+       * **只写意向，不写「立刻去」** —— 见本文件上方那条判据：面板不给「让她现在就去某地」。
+       * 城市名按城市表校验，凑不出真名字就拒绝，别让她按一个编出来的地名去排。
+       */
+      if (method === 'ownerPlanAdd') {
+        const raw = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+        const q = String(raw.city ?? '').trim();
+        if (!q) throw new Error('要加哪座城？');
+        const city = cityById(q) ?? cityByName(q);
+        if (!city) throw new Error(`城市表里没有「${q}」。换个真实存在的城市名；凑不出真名字就不写。`);
+        const list = this.st.ownerPlans ?? [];
+        if (list.length >= 12) throw new Error('共同计划最多 12 段，先删掉一段再添。');
+        const seg: OwnerPlanSegment = {
+          id: `op-${this.realNow().getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          cityId: city.id,
+          cityName: city.name,
+          days: Math.max(0, Math.min(90, Math.round(Number(raw.days) || 0))),
+          spot: String(raw.spot ?? '').trim().slice(0, 60),
+          note: String(raw.note ?? '').trim().slice(0, 140),
+          source: raw.source === 'owner' ? 'owner' : 'both',
+          createdAt: this.realNow().toISOString(),
+        };
+        this.st = { ...this.st, ownerPlans: [...list, seg] };
+        this.persist();
+        return this.uiSnapshot();
+      }
+      if (method === 'ownerPlanRemove') {
+        const raw = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+        const id = String(raw.id ?? '').trim();
+        const list = this.st.ownerPlans ?? [];
+        if (!list.length) throw new Error('共同计划是空的，没什么可删。');
+        const idx = id ? list.findIndex((s) => s.id === id) : list.length - 1;
+        if (idx < 0) throw new Error(`没有这一段：${id}。`);
+        this.st = { ...this.st, ownerPlans: list.filter((_, i) => i !== idx) };
+        this.persist();
         return this.uiSnapshot();
       }
       /**
@@ -850,7 +1049,12 @@ export const webUiMethods: Record<string, any> = {
        * 这一趟本来就是他从家里放出去的，他有权收回来。
        */
       if (method === 'returnHome') {
-        const r = await this.beginReturn(this.worldNow());
+        const rawMode = args?.[0];
+        const modeArg = rawMode === 'travel' || rawMode === 'instant' ? rawMode : undefined;
+        const r = await this.beginReturn(this.worldNow(), {
+          ...(modeArg ? { mode: modeArg } : {}),
+          reason: 'called',
+        });
         if (!r.ok) throw new Error(r.text);
         return this.uiSnapshot();
       }
@@ -1154,40 +1358,6 @@ export const webUiMethods: Record<string, any> = {
           },
         };
       }
-      /*
-       * 从相册里拿掉一张（2026-11-11，用户 TwoTwo：AI 生成的照片不满意）。
-       *
-       * 只摘记录，不删媒体文件 —— 理由见 `PhotoBook.remove`。
-       * 返回最新的整份列表，前端不用自己猜哪条没了。
-       */
-      if (method === 'drop') {
-        const handle = String(args[0] ?? '').trim();
-        if (!handle) throw new Error('没说是哪一张。');
-        const gone = this.photos.remove(handle);
-        if (!gone) throw new Error('相册里没有这一张，可能已经删过了。');
-        return { photos: this.uiSnapshot().photos, dir: this.uiSnapshot().photoDir };
-      }
-      /*
-       * 重拍这一张（2026-11-11，同一封来信的后半句：能删，也得能重来）。
-       *
-       * **不覆盖旧字节。** 媒体是内容寻址的，旧 handle 可能已经被月报引用了；
-       * 重拍 = 出一张新的，把记录指向它，旧的那份留在磁盘上。
-       *
-       * 用哪座城、哪一天：**照这条记录**，不照她现在在哪。她要是在西安了，
-       * 把「大理那张」按西安重拍，出来的就是另一张照片了。
-       */
-      /*
-       * **「右上角的 × 点了没反应」（2026-11-11，用户沃兔第三次提）。**
-       *
-       * 前端早就写好了：`ctx.invoke('drop', p.handle)`。
-       * 后端 album 只处理 `list` 和 `regen` —— **`drop` 这个动作压根没实现**，
-       * 于是走到最后那句 `未知的照片操作`。
-       *
-       * 1.2.4 我只把这句话翻成了人话（「扩展更新了，后台还在跑旧版本」），
-       * 功能一行没加。**报错变友好了，按钮还是没用。**
-       *
-       * `PhotoBook.remove` 本来就是完整的（过滤 + 落盘），只是没人调它。
-       */
       if (method === 'drop') {
         const handle = String(args[0] ?? '').trim();
         if (!handle) throw new Error('没说是哪一张。');
@@ -1199,36 +1369,40 @@ export const webUiMethods: Record<string, any> = {
         const handle = String(args[0] ?? '').trim();
         const prompt = String(args[1] ?? '').trim();
         if (!handle) throw new Error('没说是哪一张。');
-        /*
-         * **提示词允许为空 = 按现在的规则重新生成（2026-11-11，用户沃兔）。**
-         *
-         * 原来这一格强制非空，于是重拍只能沿用相册里存的那段旧提示词。
-         * 而 `maybePhoto` 里是 `override?.prompt.trim() || photoPrompt(...)` ——
-         * 只要传了提示词，就**整个跳过 `photoPrompt()`**。
-         *
-         * 后果：我改了一天提示词生成逻辑（景点名、锚点剔除），用户一点重拍，
-         * 用的还是几天前存下来的那句话。「更新了、重启了、提示词一个字没变」——
-         * 他报的第三次就是这个，前面两版全白改。
-         *
-         * 空串走 `photoPrompt()` 重新算，这才是「按现在的规则再来一张」。
-         */
         const old = this.photos.list().find((p) => p.handle === handle);
         if (!old) throw new Error('相册里没有这一张，可能已经删过了。');
         const cfgProblem = this.photoConfigProblem();
         if (cfgProblem) throw new Error(cfgProblem);
-        // 路上那张（cityId 是 'road'）没有城市对象，退到出发地/当前城市。
-        // 标题由 override 接管、沿用旧记录，所以相册里看起来还是同一张。
         const city = this.cityOrNull(old.cityId)
           ?? this.cityOrNull(this.st.hereId)
           ?? this.cityOrNull(this.st.tripHomeId);
         if (!city) throw new Error('现在不知道她在哪，等她落地说。');
         const onRoad = old.cityId === 'road';
         const hour = Math.round(localMoment(this.worldNow(), city.tz).decimal * 60) / 60;
+        const modeArg = String(args[2] ?? '').trim();
+        const mode = modeArg === 'recorded' || modeArg === 'current'
+          ? modeArg
+          : (prompt ? 'recorded' : 'current');
+        const meta = old.promptMeta;
+        const hasSnapshot = Boolean(
+          meta?.sceneSnapshot && typeof meta.sceneSnapshot === 'object' && Object.keys(meta.sceneSnapshot).length,
+        );
+        if (this.imagePromptSource() === 'center' && mode === 'current' && !hasSnapshot) {
+          throw new Error('这张早期照片缺少 sceneSnapshot 历史场景快照，中心模式下不能拿今日旅行状态按当前规则重拍；请改用「按原提示词重拍」。');
+        }
         const res = await this.maybePhoto(
           city, hour, old.dateKey, old.spot, this.weatherForCity(city.id, old.dateKey),
-          // 不判重：他要的就是「这一张再来一次」。
           true, onRoad, '', 'ground', 'ground', '', '',
-          { prompt, replaceHandle: handle, title: old.title, ...(old.refs?.length ? { refs: [...old.refs] } : {}) },
+          {
+            prompt: mode === 'recorded' ? (prompt || meta?.positive || '') : '',
+            replaceHandle: handle,
+            title: old.title,
+            ...(old.refs?.length ? { refs: [...old.refs] } : {}),
+            ...(mode === 'recorded' && meta?.negative !== undefined ? { negative: meta.negative } : {}),
+            ...(meta ? { promptMeta: meta } : {}),
+            ...(mode === 'current' && hasSnapshot ? { sceneSnapshot: meta!.sceneSnapshot } : {}),
+            ...(mode === 'current' && meta?.moduleSeed ? { moduleSeed: meta.moduleSeed } : {}),
+          },
         );
         if (!res.ok) throw new Error(res.reason ?? '没拍成');
         return { photos: this.uiSnapshot().photos, dir: this.uiSnapshot().photoDir };
@@ -1256,14 +1430,15 @@ export const webUiMethods: Record<string, any> = {
       const m = modeById(L.modeId);
       const leftHours = Math.max(0, (Date.parse(L.arriveAt) - now.getTime()) / 3_600_000);
       // 班次是算出来的（同线路同日固定），面板上跟出发事件里说的是同一趟车。
-      const sched = from && to
+      const isCharterLeg = Boolean(L.crossCityCharter || L.seatId === 'cross-city-charter');
+      const sched = !isCharterLeg && from && to
         ? makeSchedule(L.modeId, from, to, localMoment(new Date(L.departedAt), from.tz).dateKey, L.km, L.durationWorldHours, L.seat)
         : null;
       leg = {
         from: from?.name ?? L.fromId,
         to: to?.name ?? L.toId,
-        mode: m?.name ?? L.modeId,
-        code: scheduleText(L.modeId, sched),
+        mode: isCharterLeg ? '跨城包车' : (m?.name ?? L.modeId),
+        code: isCharterLeg ? '' : scheduleText(L.modeId, sched),
         seatId: L.seatId,
         seat: L.seat,
         seatMult: L.seatMult,
@@ -1289,6 +1464,15 @@ export const webUiMethods: Record<string, any> = {
       clock: hm(moment.decimal),
       tzLabel: tzOffsetLabel(here.tz, now),
       mode,
+      spotSchedulingMode: this.cfg.spotSchedulingMode === 'auto' ? 'auto' : 'free',
+      ownerPlans: (this.st.ownerPlans ?? []).map((s) => ({
+        id: s.id,
+        cityName: s.cityName,
+        days: s.days,
+        spot: s.spot,
+        note: s.note,
+        source: s.source,
+      })),
       place: {
         id: here.id,
         name: here.name,
@@ -1321,6 +1505,8 @@ export const webUiMethods: Record<string, any> = {
           price: this.plan.lodging.price,
           name: this.plan.lodging.name ?? '',
           address: this.plan.lodging.address ?? '',
+          roomTypeId: this.plan.lodging.roomTypeId ?? '',
+          priceQuality: this.plan.lodging.priceQuality ?? 'unverified',
         }
         : null,
       sunrise: this.st.phase === 'staying'
@@ -1329,9 +1515,12 @@ export const webUiMethods: Record<string, any> = {
         : null,
       timeline: this.uiTimeline(moment.decimal, mode),
       trip: {
-        days: this.st.tripStartedAt
-          ? Math.max(1, Math.round((now.getTime() - Date.parse(this.st.tripStartedAt)) / 86_400_000))
-          : 0,
+        days: this.cfg.waitMode && this.st.tripStartedAt
+          ? this.effectiveTripDays(now)
+          : (this.st.tripStartedAt
+            ? Math.max(1, Math.round((now.getTime() - Date.parse(this.st.tripStartedAt)) / 86_400_000))
+            : 0),
+        ...(this.cfg.waitMode ? { waitMode: true, stayDays: this.effectiveStayDays(now) } : {}),
         visited: this.st.everVisited.length,
         spent: this.st.spent,
         budget: this.cfg.budget,
@@ -1351,6 +1540,11 @@ export const webUiMethods: Record<string, any> = {
       },
       /** 正在往回走。面板据此把按钮换成「正在回来」，不让连点。 */
       returning: this.st.returning,
+      returnHomeMode: this.cfg.returnHomeMode ?? 'ask',
+      /** 发车模式（单 41）：面板显示中文名 + 中文选项列表（actual render data）。 */
+      departMode: resolveDepartMode(this.cfg),
+      departModeLabel: departModeLabel(resolveDepartMode(this.cfg)),
+      departModeOptions: DEPART_MODE_OPTIONS,
       work: this.st.work
         ? {
           city: this.cityName(this.st.work.cityId),
@@ -1379,7 +1573,7 @@ export const webUiMethods: Record<string, any> = {
          *
          * 现在按解析结果判，并把「为什么不能用」一起带出去。
          */
-        const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+        const hubRaw = resolveEffectiveHubUrl(this.cfg);
         const hubFix = hubRaw ? normalizeHubUrl(hubRaw) : null;
         const hubConfigured = Boolean(hubFix?.base);
         const hubMode = Boolean(hubRaw);
@@ -1425,15 +1619,33 @@ export const webUiMethods: Record<string, any> = {
         };
         if (!p) return { ...base, pledge: null };
         const city = this.cityName(p.cityId);
+        const partyCheck = p.partyCheck ?? null;
         if (!p.arrivedAt) {
           // 还没到：天数就是他答应人家的天数，不能算「还剩」。
-          return { ...base, pledge: { withPet: this.whoOfPledge(p), city, days: p.days, daysLeft: p.days, here: false } };
+          return {
+            ...base,
+            pledge: {
+              withPet: this.whoOfPledge(p),
+              city,
+              days: p.days,
+              daysLeft: p.days,
+              here: false,
+              ...(partyCheck ? { partyCheck } : {}),
+            },
+          };
         }
         const ms = now.getTime() - Date.parse(p.arrivedAt);
         const left = Math.max(0, Math.ceil((p.days * 86_400_000 - ms) / 86_400_000));
         return {
           ...base,
-          pledge: { withPet: this.whoOfPledge(p), city, days: p.days, daysLeft: left, here: this.st.hereId === p.cityId },
+          pledge: {
+            withPet: this.whoOfPledge(p),
+            city,
+            days: p.days,
+            daysLeft: left,
+            here: this.st.hereId === p.cityId,
+            ...(partyCheck ? { partyCheck } : {}),
+          },
         };
       })(),
       /*
@@ -1460,13 +1672,11 @@ export const webUiMethods: Record<string, any> = {
         .slice(0, 60),
       photos: this.photos.list().slice(0, 60).map((p) => ({
         handle: p.handle, title: p.title, city: p.cityName, dateKey: p.dateKey,
-        // 句柄形如 `log:ab12.jpg`，去掉前缀就是媒体库里的真实文件名。
         file: p.handle.replace(/^[a-z]+:/i, ''),
-        /*
-         * 生成这张用的提示词（2026-11-11）。给空串而不是省略，前端少一个分支：
-         * 空串 = 这张拍得早、没留提示词，「重新生成」置灰。
-         */
         prompt: p.prompt ?? '',
+        ...(p.refs?.length ? { refs: p.refs } : {}),
+        ...(p.promptMeta ? { promptMeta: p.promptMeta } : {}),
+        ...(p.generations?.length ? { generations: p.generations } : {}),
       })),
       /*
        * 照片字节在宿主的媒体库里，宿主没给「在资源管理器里打开」的 API。
@@ -1479,10 +1689,14 @@ export const webUiMethods: Record<string, any> = {
         return np ? { title: np.title, artist: np.artist } : null;
       })(),
       askBeforeDepart: this.cfg.askBeforeDepart,
+      /* 单 30：面板「作息与三餐时间」当前生效值（已归一化）。 */
+      schedule: resolveDaySchedule(this.cfg),
       ask: (() => {
         const a = this.st.ask;
         if (!a) return null;
-        const city = this.cityName(a.cityId);
+        const away = a.kind === 'away_depart';
+        const awayReturn = away && !a.cityId;
+        const city = awayReturn ? this.activeReturnHome().name : this.cityName(a.cityId);
         /*
          * 赴约和「想出门」不是一件事，面板上也得分开说（2026-11-12）。
          *
@@ -1495,9 +1709,13 @@ export const webUiMethods: Record<string, any> = {
         const line = a.kind === 'accept'
           ? `${a.withPet ?? '有人'}想一起去${city}，待 ${a.days ?? 2} 天`
             + `${a.note ? `——「${a.note}」` : ''}。去不去？`
-          : pledged && a.cityId === this.pledgeStop(pledged)
-            ? `跟${this.whoOfPledge(pledged)}约好了去${city}。动身？`
-            : `想出门了，去${city}。让我走吗？`;
+          : awayReturn
+            ? `按昨天说好的，今天该回家了 —— 回${city}。让我走吗？`
+            : away
+              ? `按昨天说好的，今天要动身去${city}。让我走吗？`
+              : pledged && a.cityId === this.pledgeStop(pledged)
+                ? `跟${this.whoOfPledge(pledged)}约好了去${city}。动身？`
+                : `想出门了，去${city}。让我走吗？`;
         return {
           kind: a.kind,
           city,
@@ -1515,8 +1733,8 @@ export const webUiMethods: Record<string, any> = {
        * `depart` 早已为手动跳过 7–21 点的窗口和加载宽限，没道理单独在休息期这儿卡住。
        * 现在点了就走，事件里说清这是提前收假（见 `panelInvoke` 的 depart 分支）。
        */
-      hubConfigured: Boolean(normalizeHubUrl(String(this.cfg.hubUrl ?? '').trim())?.base),
-      hubRecommendedUrl: 'https://hub.cooppetsjourney.top',
+      hubConfigured: Boolean(normalizeHubUrl(resolveEffectiveHubUrl(this.cfg))?.base),
+      hubRecommendedUrl: PUBLIC_HUB_URL,
       canDepart: this.st.phase === 'home',
       restUntil: this.st.phase === 'home' && this.stillResting(now) ? this.restDayLabel() : null,
       wishes: this.st.wishes.map((id) => this.cityName(id)),
@@ -1535,6 +1753,15 @@ export const webUiMethods: Record<string, any> = {
       latestVersion: this.versionCheck.state().latest,
       versionOutdated: this.versionCheck.state().outdated,
       feedbackEmail: this.cfg.feedbackEmail.trim(),
+      announce: (this.st.phase === 'staying' && this.st.announceDepartOn && (this.st.announceCityId || this.st.announceReturn))
+        ? {
+          on: this.st.announceDepartOn,
+          // 返程预告读冻结的本趟目的地（兰州），常住地仍显示新家（北京）。
+          city: this.st.announceReturn ? this.activeReturnHome().name : this.cityName(this.st.announceCityId!),
+          mode: this.st.announceModeId ? (modeById(this.st.announceModeId)?.name ?? this.st.announceModeId) : null,
+          ...(this.st.announceReturn ? { isReturn: true } : {}),
+        }
+        : null,
     };
   },
 

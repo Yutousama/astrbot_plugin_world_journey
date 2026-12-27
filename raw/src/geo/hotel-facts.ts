@@ -41,6 +41,7 @@ interface HotelFact {
   readonly flags: readonly string[];
   readonly amen: readonly string[];
   readonly around: readonly { readonly n: string; readonly km: number }[];
+  readonly tier?: 'luxury' | 'view' | 'budget' | 'dingy';
 }
 
 interface CityFacts {
@@ -60,6 +61,8 @@ interface CityFacts {
 }
 
 let cache: Record<string, CityFacts> | null = null;
+/** 同一座城没真店不必天天念 —— 只在第一次回退时留一条清晰日志。 */
+const loggedMissing = new Set<string>();
 
 function load(): Record<string, CityFacts> {
   if (cache) return cache;
@@ -131,7 +134,13 @@ function tierOfStar(star: number): 'luxury' | 'view' | 'budget' | 'dingy' | unde
  */
 export function factsFor(cityId: string): HotelPoi[] {
   const city = load()[cityId];
-  if (!city?.hotels?.length) return [];
+  if (!city?.hotels?.length) {
+    if (!loggedMissing.has(cityId)) {
+      loggedMissing.add(cityId);
+      console.info(`[hotel-facts] ${cityId} 无真实酒店条目；按城市消费基准(priceIdx)平滑估价，不挂真名（严禁编造酒店）`);
+    }
+    return [];
+  }
   const rows = city.hotels.filter((h) => h.name);
   /*
    * **分位只按「能挑的这几家」算，不按全池。**（2026-11-09 第二次改，方向相反）
@@ -154,7 +163,7 @@ export function factsFor(cityId: string): HotelPoi[] {
       /* 有价就是真价（TourMind 的 `min_price`）。0 表示没查到，不能当「免费」。 */
       cost: h.price > 0 ? h.price : null,
       rating: '',
-      tier: tierOf(h.price) ?? tierOfStar(h.star),
+      tier: h.tier ?? tierOf(h.price) ?? tierOfStar(h.star),
       star: h.star,
       /*
        * **这里的 `amen` 是英文 key（`pool` / `onsen` / `restaurant`），不是中文标签。**

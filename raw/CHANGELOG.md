@@ -1,5 +1,265 @@
 # 更新日志
 
+## 2.23.2 — 2026-12-26（单 50 自有资金门槛时间戳严格校验与冲突拒绝，单 41 已发版三组退款退修及复验账本历史证据）
+
+- **修：自有资金门槛时间戳严格校验与并存冲突拒绝（单 50，`src/travel-gate.ts`、`src/world-purse.ts`）**：新增 `parseStrictIsoUtcMs`，只接受带时区的严格 ISO8601 时间并校验真实日历与整数毫秒（拒绝 2026-02-29 等非法日期、超过 3 位小数或非零亚毫秒、非法时分秒与偏移，等价时区视为同一时刻）；`gate.updatedAtMs` 与 `gate.updatedAt` 并存时须严格一致，冲突或非法一律按无效处理，拒绝清零或降档持久正门槛；冷启动继续守门槛，合法严格更新（单边或双字段一致）仍可降档/清零，save 失败保持 dirty 重试。
+- **修：单 41 已发版三组退款退修**（`src/life-pending.ts`、`src/world.ts`）：Life 已退/已撤销/已拒绝终态跨通道可查并视为 terminal（`pendingPaymentTerminals`、`pendingPayments` 全额已退、旧 `life-spend` 简表、终态回执），已 applied 等待退款收口不降级、已终态不再重复退票/重扣；旧票清理前先落终态与账本历史证据防重扣；来源与 `kind` 共用严格校验（未知来源、错配或双缺暂停），终态回执按 ID/`kind`/来源/金额/分账核对，冲突时暂停核账并保留原记录。
+- **修：单 41 复验账本历史证据与退款唯一 ID 绑定**（`src/life-pending.ts`、`src/world.ts`）：缺终态台账时回查 `life-ledger.jsonl` 历史证据，支出行 ID 须为 `spend-<支付ID>`/`pending-out-<支付ID>` 且 `pendingId`、来源、金额与票面自洽，只认单条原支出；退款行按退款唯一 ID 去重，`pending-refund-<reqId>` 后缀须与显式 `pendingId` 严格绑定；历史退款须按原分账逐账户退足（未退足/超退/部分退均判冲突暂停），冲突一律暂停不误判已退也不重扣。
+- **兼容/校验**：`ENV_PROMPT.md` 与 2.23.1 逐字节一致，无新增顶层工具，`src/describe.ts`/`describe.json` 未改，`dist/webui.js` 无需重打且 `node --check` 通过，`package.json.version` 升至 `2.23.2`（`webUiClient` 仍为 `dist/webui.js`）；新增 `test/journey-single41-refund-terminal.test.mjs`，扩充 `test/journey-owncash-travel-gate.test.mjs`。最终全量实测（宿主 tsx `--test --test-concurrency=8 test/*.test.mjs`）：**1,843 条测试，1,841 通过 / 0 失败 / 2 跳过**（2 个跳过为基线既有的显式开启真实 Life 桥条件跳过）；定向四组（`journey-owncash-travel-gate`、`journey-single41-refund-terminal`、`journey-depart-mode-and-party-stability`、`duo-negotiation-bridge`）**75 条，73 通过 / 0 失败 / 2 跳过**；`npm pack --dry-run` 通过且含 `dist/webui.js`、`CHANGELOG.md`、`package.json`（version=2.23.2）。
+
+## 2.23.1 — 2026-12-24（出图分闸独立开关与在家让位 life、信箱行程卡联动环游世界、香港/澳门城市别名）
+
+- **出图分闸与新增 `imageEnabled` 开关**（`src/config.ts`、`src/world-photo.ts`、`src/world.ts`、`src/describe.ts`、`describe.json`）：新增 `worlds.journey.imageEnabled`（布尔、默认 `true`、热开关，归入 `journey.image` 组）。旅途自动/手动出图只看本开关与 Journey 自身规则（配置完整、7–20 时段、当日同景去重），不再读取或受 Life `imagePolicy` 串闸；`phase === 'home'` 且 Life 在线时，`journey_photo` 手动拒绝并指向 `life_photo`，`currentNowPhotoTag` 与 `autoPhotoOfferLine`/`triggerAutoPhoto` 在家分支同步让位 Life。`journey_photo` 描述同步注明旅途中使用及 `imageEnabled` 开关。
+- **新增：信箱旅游约定联动环游世界**（新建 `src/mail-trip.ts`，改 `src/state.ts`、`src/world.ts`、`src/world-social.ts`、`src/world-purse.ts`、`src/describe.ts`、`describe.json`）：配合 Hub v1.3.9 信箱 `travel` 行程卡（`POST /v1/social/conversations/:id/messages` 发出约定 `propose`/`counter`/`accept`/`cancel`），总服向双方投递 `source_ext='journey'` 的 `journey.mail_trip` inbox 事件。新增本地推送事件 `journey.mailtrip`（debounce 触发；Hub inbox 类型为 `journey.mail_trip`，本地事件名沿用 `journey.*` 无下划线惯例）声明（对方来信还价/提议、约定锁定、对方取消提醒，己方取消静默、己方方案回声不重复打扰）。
+  - **共享 inbox 消费器**：`consumeJourneyInboxShared` 统一分页拉取 `/v1/inbox/sync`（含 `journey` 源），处理成功才按 `eventIds` ack 并持久化 `mailTripInboxIds`（上限 400）与 `journeyInboxAfterId`/`lastJourneyInboxId` 游标；单条处理失败即停在该条之前，不越过失败事件，保证 at-least-once 不丢不重。`probeStatus` 改为复用该方法，修掉旧逻辑把 `journey.mail_trip` 一并盲 ack 吞掉的问题。
+  - **行程记录与幂等合并**：`mailTrips`（上限 20 条，`CANCELLED` 墓碑以表内最大 `updatedAtMs` 为参照保留 7 天）按 `tripId` 合并，拒绝 `revision` 回退与同 `revision` 旧事件、拒绝已取消墓碑复活，跨重启持久化不重复触发。
+  - **到期物化与原生发车/约车链路**：`LOCKED` 且未到约定 UTC 时刻（未指定钟点则即刻）只存 `mailTrips` 并写入 `pledgeText` prompt 提醒（附 `life_social` `travel` 回复用法，最多 2 行），不提前占用 `PLEDGE_TRAVEL_WINDOW_MS`（3 天）窗口；到点物化为原生 `Pledge`（`inviteId = 'mail:'+tripId` 截 32 位，`modeId` 由 `transportMode` 映射到合法交通枚举，`train` 代火车/高铁），复用 `activePledge` 与 `departMode`：`pet_decide` 按日去重提醒 `journey_go_to` 不私自发车，`ask_user` 走 `askToDepart`，`auto` 60 秒节流走 `depart`（均先查 `stillResting`）。非 16 位 hex `inviteId` 天然跳过 `checkPartyStatus`/`tellTheOtherSide` 的 Hub 队伍退队/留言误触。`tickMailTrips` 挂在 `tick()` 的 `refreshHomeWeather` 之后、`phase === 'home'` 提前 return 之前，居家也能收约定与取消。收到 `cancel` 同步清掉本地对应 `st.pledge`；本地丢约（逾期/行程取消）自动向对方会话发幂等 `clientMsgId` 的取消行程卡（`mailtrip-cancel-<tripId>-r<revision>`）。
+- **香港 / 澳门城市别名**（`src/geo/cities.ts`）：新增 `CITY_NAME_ALIASES`，`cityByName` 在常规名与去后缀名匹配后查表（同时查去后缀后的 key），支持「香港 / 香港市 / 香港特别行政区 / hk / hongkong / hong kong」→ `xianggang`（`xianggang` 即香港城市条目 id），「澳门 / 澳門 / 澳门特别行政区 / macau / macao」等 → `aomen`；`CITIES.length` 仍为 267 不增城。
+- **兼容/校验**：`ENV_PROMPT.md` 逐字节未改，无新增顶层工具，`src/describe.ts` 与 `describe.json` 的 `tools`/`events` 1:1 同步（保留 `prompts` 顶层字段，配置组 `field.description` 无 `**`），`package.json.version` 升至 `2.23.1`（第三位 ≤20，`webUiClient` 仍为 `dist/webui.js` 且无需重打）；新增 `test/city-alias-hk-mo.test.mjs`、`test/photo-gate-split.test.mjs`、`test/mail-trip-bridge.test.mjs`，更新 `test/life-image-policy.test.mjs` 为解耦后的口径。本地事件注册与源码静态一致性门禁 `test/event-registry.test.mjs` 通过（事件名遵循 `journey.*` 无下划线惯例）。最终全量实测（宿主 tsx `--test --test-concurrency=8 test/*.test.mjs`）：**1,834 条测试，1,832 通过 / 0 失败 / 2 跳过**（2 个跳过为基线既有的显式开启真实 Life 桥条件跳过）；另在 life 侧 `test/mail-travel-hub-e2e.test.mjs` 以真实 Hub PGlite 完成跨仓三端 E2E 验证（真实发信状态机 → 两边真实 `JourneyWorld` inbox 消费/ack/通道隔离/到期物化 `Pledge`/提前取消清 `st.pledge`）。装载自检 `verify-world.mjs` 与基线 `5bc0719` 结果逐条一致（同为 35/37、同一批 11 个条件挂载 `journey_prompt_*` 工具），`npm pack --dry-run` 通过，`src/describe.ts` 与 `describe.json` `tools`/`events` `deepEqual` 一致且保留 `prompts`。
+
+## 2.23.0 — 2026-12-22（双层更新播报、CF 足迹停写与公共老服平滑迁流 Hub、自有资金门槛分位精确校验与单 41/43/34 返修）
+
+- **新增：桌宠主动播报更新与更新内容**（`src/version-check.ts`、`src/update-notice.ts`、`src/world.ts`、`src/config.ts`、`src/describe.ts`）：更新清单双层来源 —— Hub `GET /v1/releases` 优先（4s 超时、ETag/304，带 `publishedAt` / `highlights` / 24h 市场缓冲），问不到静默回退 npm dist-tags；离线兜底读本地 `CHANGELOG.md`。新增 `journey.update` 事件四态判定（首装静默 / 存量首启只报当前版 / 同版与降级静默 / 升级最多 3 版），离线播报 ≤600 字、云端预告 ≤450 字；仅宿主真实投递后才原子落盘，共享 10 分钟防抢麦冷却；睡眠、关闭开关或对方冷却期内不投递不落盘，tick 自动补挂。新增热开关 `worlds.journey.updateNoticeEnabled`（默认开）。
+- **修：默认安装也问公共 Hub 的更新清单**：`hubUrl` 与 `meetUrl` 都空时回退公共 Hub 的 `/v1/releases`；自建/私有碰面服且未配 Hub 的用户仍只问 npm。清单请求只读、不带身份。
+- **新增：停写 CF 足迹止血并平滑迁流公共老服至 Hub**（`cloud/sight-cf/src/worker.js`、`src/meet.ts`、`src/config.ts`、`src/world-social.ts`、`src/world-webui.ts`、`src/world.ts`）：公共老服域名不再写入足迹，`hubUrl` 留空而 `meetUrl` 仍填旧公共老服地址的存量用户自动平滑切到公共 Hub 总服，自建地址不受影响；设置页「碰面」一栏文案同步改为「自建 / 兼容备用地址」。
+- **修：2.22.1 返修 单 43 三项 + 单 41 四项 + 单 34 P0**（`src/travel-gate.ts`、`src/life-pending.ts`、`src/state.ts`、`src/world.ts`、`src/world-purse.ts`、`src/world-plan.ts`、`src/duo-trip-bridge.ts`）：自有资金与门槛按分两位小数比较并报精确差额，门槛时间只认 gate 自身时间戳，save 失败保持 dirty 重试；存量旧渠道按长期挂单核 ID/来源/金额恢复分账且不重投、冲突暂停，早餐未到点守卫，`ask_user` + `waitMode` 预告并次日确认，旧档内置租车按本腿释放；约定停留/多站/回执与 state 归一统一规范英文 `cityId`。
+- **兼容/校验**：`ENV_PROMPT.md` 与 2.22.0 逐字节一致，无新增顶层工具，`src/describe.ts` 与 `describe.json` 1:1 同步；新增 `test/update-notice.test.mjs`，扩充 `test/version-check.test.mjs`、`test/legacy-meet-migration.test.mjs`、`test/journey-owncash-travel-gate.test.mjs`、`test/journey-depart-mode-and-party-stability.test.mjs`、`test/duo-negotiation-bridge.test.mjs`。
+
+## 2.22.0 — 2026-12-22（第十一批：中文三档发车模式、lp-tr-* 撤改与真实分账、同行防放鸽子、第267城赛里木湖与自有资金出游硬门槛）
+
+- **新增：中文三档发车模式**（单 41，`src/config.ts`、`src/ui.ts`、`src/world.ts`、`src/world-webui.ts`、`dist/webui.js`）：`departMode` 默认 `pet_decide`（由鱼自主决定，只提醒不私自买票），另有 `ask_user`（出发前先问我）与 `auto`（按天自动发车旧模式）；旧配置按 `askBeforeDepart` 折算，面板与设置页提供中文三档选项（`enumLabels` / `DEPART_MODE_OPTIONS`）及「?」说明，`away_depart` 文案补中文。
+- **修：早餐成功键与失败重试**（单 41）：早餐投递失败不占成功键，确认后占键；超时 `lunchHour-0.5` 放行，不永久卡住酒店；失败独立待投递记录支持恢复重试与超时清理（不清水位）。
+- **修：回程问答持久化**（单 41）：`returnHomeMode=ask` 的 `pendingReturnChoice` 跨重启保留，显式 `mode` 登录后清除。
+- **修：统一 `lp-tr-*` 稳定 ID、15 分钟撤改与真实 Life 分账通道**（单 41，`src/life-pending.ts`、`src/world.ts`、`src/state.ts`）：交通购票/退款/租车/租车退款四类挂单统一 `lp-tr-*` 前缀，住宿三键不再必填；两个对账器整类跳过并只认簿终态，原票应用先持久化后归档，终态回执按稳定 ID 幂等补投一次；在途 15 分钟撤改按严格边界（`≤15:00` 允许、`+1ms` 拒绝，缺失时间拒绝），逐票分账（买票拒只退租车、租车拒付不发原票），旧锁与金额校验、本地租车免扣减、异地 `ask_user` 预告先落盘再确认。
+- **修：同行防放鸽子**（单 41，`src/world-social.ts`、`src/duo-trip-bridge.ts`）：多段同行逐段禁飞；`serverNow` 缺失回退本机时间并放宽 90 分钟宽限；多段邀约不互相覆盖，`/accept` 前拦截；每日 8h 关机折算门槛降至 2h。
+- **新增：第 267 城赛里木湖（`sailimuhu`）与旧伊犁存档平滑迁移**（单 42，`src/geo/cities.ts`、`data/city-play.json`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`）：补齐 12 张表与 `SPOT_LOOK` / `SPOT_META`、2 条夜间去处；伊犁移除重复的赛里木湖景点，旧档 `planPatches` / `spotVisits` / `duoBridge.preferredSpots` / 日记平滑兼容；pets 管理页同步 267 城。
+- **新增：自有资金出游硬门槛**（单 43，`src/travel-gate.ts`、`src/state.ts`、`src/world.ts`、`src/world-purse.ts`、`src/world-plan.ts`）：四态判定与严格时间戳守卫（旧/同毫秒/过期 0 快照清不掉持久正门槛，缺失/损坏/缺字段/过期 fail-closed 并区分原因），12 个入口统一拦截并报差额，5 条返程回家路径无条件豁免；持久化 `lifeTravelGatePolicy`，`journey-public.json` 只读输出 `travelGate` 与 `pledgeSummary`；与日程及面板提示联动。
+- **修：已住补款达上限且退款未到时挂起欠额**（已验收 6251580）：退款到账只补一次，跨城/重启保留 `awaitingRefund` 账本。
+- **修：终审 4 项 P1**：回家基准、发车面板、在途门槛与原票回执收口。
+- **兼容/校验**：`ENV_PROMPT.md` 与 2.21.2 逐字节一致；`dist/webui.js` 与 `cloud/sight-cf/src/pets-page.js` `node --check` 通过；新增 `test/journey-depart-mode-and-party-stability.test.mjs`、`test/journey-owncash-travel-gate.test.mjs`、`test/journey-audit-p1-fixes.test.mjs`、`test/sayram-lake.test.mjs`、`test/dlc2-settle-awaiting-refund.test.mjs`。
+
+## 2.21.2 — 2026-12-20（洗浴读条联动、兜底景点五维与拍照反哺修复）
+
+- **修：酒店洗浴接入 life 30 分钟读条**（P1）：`journey_hotel_night(what="bath")` 与自动专属 bath 格在装有 life 时改发 `{ amount: 0, act: 'wash' }` 纯状态票（不叠 `vitalsDelta`），回执改为进行态提示；复刻服务区小憩前置检查，life 正忙/正睡直接 `isError` 并报剩余分钟，不推 beat、不标 `bathDoneDays`；`chat` / `rest` 等非占场所活动自动回落 `vitalsDelta`，不发必被拒收的 wash 票；`pool` / `onsen` / `spa` 保持原数值口径，防双洗与 21:00 保底洗漱按 `clean < 85` 与 wash 读条跳过。
+- **修：单 33 兜底景点吞五维与 free 模式单拍腰斩**（P1）：`advanceBeats` 在 `allDue`（含 `fallback`）上按 `spot:` 稳定键幂等结算全部到期 activity，`due` 仍只控 `journey.beat` 推送；free 单拍 `fun 26` / `social 20|14|10` 与 auto 双拍每拍 `fun 14` / `social 16|8|6` 对齐；`hasMate` 纳入 `withUser` 并覆盖三餐；中段判定收紧为非空同景点且落在主拍区间内，避免无 `spot` 的无关 activity 误判腰斩。
+- **新增：拍照轻量五维反哺**（P2）：`takePhotoForUser` 成功出图后按日计数键最多发 2 次 `{ fun: 6, social: 4 }`，走统一账本幂等防连拍刷满。
+
+## 2.21.1 — 2026-12-20（三簇生产 Bug 修复：返程归家死锁、重启重复节拍、改餐次双饱腹）
+
+- **修：返程归家死锁与中转城日程矛盾**（P0/P1）：回程中转过夜改按当地自然日判据，睡过一夜次日 08:00 即发车并直返家；`journey_return_home` 在直返在途放行 `mode="instant"`，中转停留态放行 `travel` / `instant`；中转城只排骨架日程（含 `auto` 模式到达日），`nowSummary` / 日记 / 到站文案如实说明暂歇；单 37 住宿账本契约保持不变。
+- **修：重启后旧 `journey.beat` 重复补发与时刻偏差**（P1）：落盘 `sentBeatKeys`（上限 64）配合同日单调水位，到达日冷重启沿用 `arrival` 排程；节拍文案报实际当地时刻、滞后补发括注原定时刻，`fmtHour` 分钟进位修正。
+- **修：`journey_eat` 改餐次重复排餐导致饱食双增**（P1）：同菜 / 同正餐原地改点并复用 `mealId`，正餐格整格挪时且重启不复活双格；结算层按主餐次键去重，加餐不受影响；改点校验失败零副作用。
+
+## 2.21.0 — 2026-12-20（二期大 DLC 单 37–38：房型退差契约与睡眠仲裁、风格标签只读消费）
+
+- **新增：住宿四档房型与逐夜已付台账**（单 37，DLC 开关 `dlcCompanionEnabled` 默认关闭）：四档房型结构化系数与旧档迁移；逐夜 `stayNights` 防重扣与统一 `life-pending` 退差/补偿渠道（`stayKey+changeVersion+compKey` 三键校验、跨 120 条裁切回执恢复、真实崩溃注入重放幂等、按 `tripId` 归属 `spent`）；在途换房跨零点已住消费与待结夜/待发补款票恢复；多趟归途队列与单写者 ACK 去重；P1(14h 固定起点)>P2>P3 三级只读睡眠仲裁并接卧室加成。
+- **新增：动态风格标签只读消费**（单 38）：`readLifeStyleTags` 白名单解析坏数据防御；目的地/景点 `travel` 与餐食 `taste` 软权重（`styleTags: []` 与改前同随机种子逐项等价）；用户忌口硬优先于口味权重、全剔空安全回退；生图提示词仅在 fallback 时软参考 `outfit`，显式穿搭/方向严格覆盖、空值逐字不变。
+- **兼容**：关闭 `dlcCompanionEnabled` 时既有流程与随机结果零变化；Journey 面板产物 `dist/webui.js` 校验通过。
+
+## 2.20.0 — 2026-12-18（作息三餐可配置与同行提示、北欧10城与高纬通用机制）
+
+- **新增：作息三餐可配置与同行提示**（单 30，`src/config.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world-webui.ts`、`src/world-purse.ts`、`dist/webui.js`）：`JourneyConfig.schedule` + `resolveDaySchedule` 防倒挂，`dayplan` 全路径（bare / 常规 / 到达日 / 日出日 / wholeDay 拆段与 mid / festival 避让，景点窗不撞饭点）；WebUI 新增作息设置面板；`withUser` 开启时主动消息 / 说说 / `ENV_PROMPT` 注入「我们在一块儿」。
+- **新增：北欧 10 城入库与高纬通用机制**（单 31，`src/geo/cities.ts`、`src/geo/sky.ts`、`src/geo/season.ts`、`src/photo.ts`、`src/photo-facts.ts`、`src/plan/dayplan.ts`、`src/world-photo.ts`）：总城市数 256 → 266，`PRICE_IDX` 3.8–5.0，`tromso` 无铁路 / `kiruna`、`rovaniemi` 非机场，补齐 `SPOT_LOOK` / 餐饮 / `city-play` / `foreign-enrich` 与 266 城 pets 页面；`resolveHighLatitudeLighting`（白夜 / 极地蓝调 / 极光，且纯室内禁止极光雨雪）、`CITY_WINDOW_OVERRIDES`、`resolveSpotAvailability` 周一闭馆过滤。
+
+## 2.19.0 — 2026-12-17（纪念品桥接、意愿分档、服务区小憩、酒店洗澡回精、读条期节拍避让与当地钟）
+
+- **新增：纪念品双仓桥接信号**（单 22，`src/bridge.ts`、`src/state.ts`、`src/world.ts`）：补齐 `tripId` / `lastTripId` / `lastTripCities` / `homeAt` 与城市 `country` / `tags` 广播。
+- **新增：缺钱旅游意愿分档**（单 25，`src/config.ts`、`src/world-purse.ts`、`src/world.ts`、`src/world-social.ts`）：按预算分 `stay`（<1000）/ `near`（≤200km·2 天）/ `short`（≤3 天·600km）/ `long`（≤7 天·2500km）/ `far`（≥12000），默认读取 life `travelAllowance`，返程豁免。
+- **新增：服务区休息触发 life nap 票**（单 26，`src/world-plan.ts`、`src/world-purse.ts`）：在途服务区小憩向 life 发 `act:nap` 票。
+- **新增：酒店冲澡回精**（单 27，`src/plan/leisure.ts`、`src/world-plan.ts`）：酒店冲澡 `energy +6`，夜间洗漱保留保底 `+3`。
+- **修：life 读条期节拍避让**（单 28，`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world-purse.ts`）：life 读条期避让 hotel / night / 自由 beat，餐食不被吞，`nowSummary` 去矛盾，读条期不递洗漱票。
+
+## 2.18.0 — 2026-12-16（日本 6 城补齐至 10 城与递图参考图大小无限制）
+
+- **新增：日本 6 城补齐至 10 城**（福冈 / 那霸 / 金泽 / 广岛 / 名古屋 / 仙台，`src/geo/cities.ts` 等）：枚举对齐、那霸无铁路、金泽非机场、严岛神社渡轮匹配；酒店 `PRICE_IDX` 平滑；管理页 `/pets` 与 `site/pets.html` 同步至 256 城。
+- **解禁：递图参考图大小无限制**（`src/world-photo.ts`）：移除 4MiB / 12MiB 单图与总量上限，保留合法图片格式与张数上限校验。
+- **文档：README 文案同步**：移除参考图 4MB / 12MB 旧限制说明。
+
+## 2.17.0 — 2026-12-15（回家方式问用户选择与同行实时位置防放鸽子）
+
+- **新增：回家方式 ask/travel/instant 三选**：默认问用户选择返程方式；ask 拒绝瞬移，instant 不误写为「被叫回」，按用户选择分流。
+- **新增：同行实时位置 `party-status` 四态与退队 `leave` 通知**：同行位置实时投影为四态，队员退出时即时广播 leave 通知。
+- **修：心跳当场认领**：心跳事件当场认领，避免延迟重复处理。
+- **修：幽灵 presence 清理**：清理残留的幽灵 presence，防止离线成员占位。
+
+## 2.16.1 — 2026-12-15（英文提示词整数权重截断与洛阳三地标锚点）
+
+- **修：英文提示词按整数码点 20/7 权重截断**（`src/photo.ts`、`src/world-photo.ts`、`src/photo-facts.ts`、`src/describe.ts`、`describe.json`）：去除 360 字符硬切，统一改为整数码点 20/7 权重截断，并同步 `photo-facts` 与 `describe` 说明。
+- **修：洛阳三地标全名与短名同值锚点补齐**（`src/geo/cities.ts`）：为洛阳「应天门遗址」「明堂天堂」「九洲池」补齐全名与短名同值锚点映射。
+
+## 2.16.0 — 2026-12-14（拍照地点可口头覆盖、五维联动补齐与跨天预约防幽灵餐）
+
+- **新增：拍照地点支持 prompt 口头覆盖**：center 接住 `directorBrief` / `shotDirection`，显式 prompt 中立化标题/地点/动作/氛围并阻断白天补拍；导演词唯一 sentinel 按模板插位去重，保住 soft shadows / soft backlight 等固定描述，并同步回执、工具说明与旧禁令断言。
+- **修：旅途与生活五维联动补齐**：稳定 `mealId`、预约防重与洗浴隔离，并补 R1 `town.id` 前缀识别。
+- **修：跨天预约防幽灵餐（R1）与读盘桩（N1）**：按 `dateKey` 比对并出账落盘，避免跨天幽灵餐；N1 桩改为读盘。
+- **修：回程原因全链路保真与 `tripHomeId` 冻结**：含 WebUI 返程预告，回程理由与目的地不再被中途改写。
+
+## 2.15.25 — 2026-12-13（对齐缺时间戳与过期穿搭下的留影提示与参考图一致性）
+
+- **修：`autoPhotoOfferLine()` 与 `photoNowTag()` 在 `life-public.json` 缺顶层 `updatedAt` 或穿搭过期时仍透出「带参考图出镜」提示**（`src/world-photo.ts`）：统一调用 `resolvePhotoOutfit()` 解析当次穿搭并作为 `explicitOutfit` 传给 `collectRefPaths()` 与 `readLifeLibraryHint()`，确保自动留影实况预告、状态标签与实际拍照链路选用同一批参考图。
+
+## 2.15.24 — 2026-12-13（修复 Life↔Journey 穿搭同步时效与重复拼接）
+
+- **修：过期/停用 Life 穿搭越权覆盖 Journey 当天换装或气温兜底**（`src/world-photo.ts`）：`readLifeOutfitNow()` 与 `libraryPack()` 现严格要求顶层 `updatedAt` 存在且在 30 分钟以内（不再把缺失或格式异常的时间戳判为新鲜），`resolvePhotoOutfit()` 对 `work`/`activity` 等全部来源统一校验 `dateKey`，防止停用后或跨日的 `life-public.json` 残余穿搭永久锁死旅途换装。
+- **修：经典与精简拍图模板连续拼接两遍同一套衣服**（`src/world-photo.ts`、`src/photo.ts`）：已有正式 `classicOutfit` 时向 `readLifeLibraryHint` 传入 `skipOutfit`，并在模板层补充已含服饰文本的去重判断。
+- **修：空景/天空照将 `explicitOutfit` 误持久化并广播为身上穿搭**（`src/world-photo.ts`）：仅在 `castOn && subject !== 'sky'` 时写入 `st.currentOutfit`。
+
+## 2.15.23 — 2026-12-13（莆田 250 城、Life↔Journey 穿搭双向同步与生图门禁补齐）
+
+- **新增城市：莆田**（总城市数由 249 增至 250）：补齐景点、物价指数、地方菜与风物数据，补齐「妈祖祖庙」至「湄洲岛」渡轮匹配规则，并同步更新管理页面 `/pets` 与 `site/pets.html` 城市表。
+- **Life ↔ Journey `{{outfit}}` 穿搭双向同步**：对接 `life-public.json` 与 `journey-public.json` 的 `currentOutfit` 时间戳互传与居家锁衣防串，同步 `journey_photo` 可选 `outfit` 参数及昼夜 `daylitAt` / 气温穿衣逻辑。
+- **修：钱包/船票缓存与 `journey_photo` 边界说明**：修复连续快速写档时基于 `mtime+size` 判缓存引起的优惠误算碰撞；补齐 `journey_photo` 工具 `description` / `describe` / `focus` / `prompt` 的真实昼夜、气温穿衣与禁编造约束。
+
+
+## 2.15.22 — 2026-12-11（清掉一处重复导入：原生加载器下整个模块会直接语法错）
+
+- **修：`src/world.ts` 重复导入 `distanceKm`**（`src/world.ts` 第 25 行与第 30 行）。
+  - 引入于 `ab1ea24`（v2.15.18），之后每个版本都带着 —— 包括 2.15.19 / 2.15.20 / 2.15.21 与 npm 上已发布的那版。
+  - 影响：`tsx` 的转换层容忍重复导入（取后者），所以测试与宿主都照跑；**原生 Node 的 ESM 会直接报
+    `SyntaxError: Identifier 'distanceKm' has already been declared`**，整个模块加载失败。
+  - 修法：删掉第 25 行那条（第 30 行已含 `distanceKm`，全文件 22 处调用不受影响）。
+  - 顺手扫了 `src/**/*.ts` 全部 import，无其他同类重复。
+
+
+## 2.15.21 — 2026-12-11（一条邀约最多 6 只鱼：不再来一个就动身）
+
+- **修：第一只鱼接下邀约就当天出发（Mr.Q：「以前决定过的一次旅游最多六个鱼，可是现在变成只要一个鱼接单就直接出发了」）**（`src/world-social.ts`、`src/constants.ts`）：
+  - `claimTakenInvite` 原来无条件 `reopenTodayDecision()` —— 只要有人接了，她当天就收拾东西动身。剩下五个位置形同虚设：别人还没看见那条邀约，人已经不在城里了。
+  - 新增 `PARTY_MAX = 6`（含发起者自己），判据改成**接满 5 个人才当天走；没满就明早照常出发**，事件里写明「还空着几个位置」。
+  - 客户端原来根本没有这个常量（只剩两处注释在引用 `MAX_PARTY`），所以「凑齐」这件事一直没人判。上限归服务端管，这里只用它决定「要不要现在就动身」。
+- 测试：`test/social.test.mjs` 里原来那条「别人接了她发的那条：当天就走」改成两条 —— 一个人接（不当天走）、五个人接（当天走）。
+
+
+## 2.15.20 — 2026-12-11（出门前先看她手头做完了没有、钱够不够）
+
+- **修：他点名出发时不等生活层收尾（Mr.Q：「life 里还在吃饭，journey 一出发 life 这边还在吃饭……接到 journey 旅行命令后至少把 life 这边的活干完啊」）**（`src/world.ts`、`src/state.ts`）：
+  - 自动出发那条路早就挡了 `lifeBusyUntilMs()`，可 `journey_go_to`（以及「他说好」那一路）走的是 `manual`，一条挡都没有 —— 于是人饭吃到一半提包上车。
+  - 新增 `st.pendingDepart`：在家时先记下「等她这一格收尾就去哪儿」，回执说清她在忙什么、还差几分钟；**到点由巡检自己补发**，他不用再说第二遍（超过 24 小时未补发则作罢）。
+  - 异地 `stay` 不排 pending（要退房退车、重排当天行程，不是记一笔能补的），回执直接说明「等她收尾再叫」。
+  - `depart()` 内部也兜一道：`journey_ask` 那条「他点了好」同样不会抢在热饭前头。
+- **修：出门不看自己有多少钱（Mr.Q：「肥鱼出去旅游都不看自己有多少钱嘛」）**（`src/world.ts`）：
+  - 原来 `manual` 路上只有 `affordMode` 判「这张票买不买得起」（余钱一半），**整趟要吃要住的钱没人算、也不报**。于是出现「钱还没攒够人就走了，他反过来补零花钱」。
+  - 出发前补一版整趟账（往返路费 + 最少停留天数的吃住）：差得远（连一半都凑不上）→ 不走，把差额和三条路（换近城 / 少待几天 / 他补差额）摆出来；差一点 → 照走，但回执必须把账摊开（约需多少 / 手上多少 / 走完还剩多少）。
+  - 账不只在出发时报，也写进成功回执 —— 让他看得见这趟花的是谁的钱。
+- 新增 `test/depart-life-money.test.mjs`（4 条）：等生活层收尾、到点补发、钱差得远不走、钱够时把账摊开。
+
+
+## 2.15.19 — 2026-12-11（她吃了饭，模拟鱼生那头得真的吃到）
+
+- **修：`journey_eat` 只改日程不反哺五维（Mr.Q 报障：「journey 吃了饭，life 却没有吃饭，饱食度也没回复」）**（`src/world-plan.ts`、`src/state.ts`、`src/describe.ts`、`describe.json`）：
+  - 工具描述写的是「Go eat a dish right now」，实现却只调 `setSlot()` 改那行文字 —— 饱腹一点没动，她嘴上说吃过了、面板上还饿着。现在吃完当场递一张 `food +30` 的条子（查到真店时附一条合口味的好心情）。
+  - 节拍反哺原来只认 `breakfast / lunch / dinner` 三种 kind，落在空档里的自由格（`kind: 'beat'`）永远是零 —— 她自己排的「在巷口小馆吃了碗牛肉面」life 那边无从得知。现在这类格也按加餐给 `food +18`。
+  - 新增 `st.ateKeys`（键 `<dateKey>|<kind>|<at>`）做**一顿只算一次**的判重：`journey_eat` 当场喂过的那一格，节拍再走到时跳过；落点还是今天没到点的三餐格时不当场喂，到点由节拍给一次。
+  - 新增 `test/eat-life-feed.test.mjs` 三条回归（当场去吃、自由格的饭、未来三餐格不叠两份）。
+
+
+## 2.15.18 — 2026-12-09（跨城包车联动：对接鱼鱼出行 2.0.0+）
+
+- **新：跨城包车完整接入与鱼鱼出行 `2.0.0+` 联调对齐（跨城契约保持兼容）**（`src/bridge.ts`、`src/plan/journey.ts`、`src/geo/amap.ts`、`src/helpers.ts`、`src/state.ts`、`src/world-purse.ts`、`src/world-webui.ts`、`src/describe.ts`、`src/world.ts`）：
+  - **车费桥与状态契约**：引入 `CROSS_CITY_FARE_MAX = 50_000` 专供 `crossCity === true` 跨城单使用（普通单保持 `FARE_MAX = 20_000` 与严格 7 字段白名单）；扩展 `validateRide` / `settle` / `parseLive` / `publicSnapshot` 透传 `crossCity` / `fromCityId` / `toCityId` / `distanceKm` 与在途时间窗，`rideParagraph` 将跨城单渲染为独立 `**特殊事件**：...` 段落（防重复前缀/车费）；`StateStore.load()` 保留 `leg.fare: 0`、`crossCityCharter` 与 `externalRideId`；
+  - **跨海校验、里程估算与工具引导**：新增 `canCrossCityCharter` 拦截跨海行程（同岛城互通）及 `estimateRoadKm`（优先高德驾车路线 API 并带缓存，离线或无 key 兜底直线 `× 1.25`）；复用 `journey_go_to(mode="跨城包车"|"包车")` 返回 `toCityId`、`distanceKm` 及三步调用引导（不新建 `leg`、不预扣路费），稳守 `<= 23` 工具数与 Token 预算上限并同步 `describe.json`；
+  - **在途接管与防双扣到站闭环**：`tick()` 监听 `<dataDir>/ride-live.json` 自动切入 `traveling`（`seatId: 'cross-city-charter'`、`fare: 0`，不虚构 `st.car`）；收到对应 `ride-pending` 后单次结费并切城，高倍速单 tick 跳过在途时由 `handleSettledCrossCityCharters` 合成到站，已转往第三城则只记账不瞬移，`worldArriveAt + 30 分钟` 触发超时兜底；`charterNow()` 忽略跨城单避免干扰市内通勤，`uiSnapshot` 与 `roadText` 适配「跨城包车」展示；
+  - 新增专项测试 `test/cross-city-charter.test.mjs`（9/9 通过），全量 123 组单元测试 1,459/1,459 通过，兼容对接 `coopani-world-fish-ride` 2.0.0+。
+
+## 2.15.17 — 2026-12-08（249 城扩编、离线补记与等你模式 / 工作日排程与审查修复）
+
+- **新：扩展至 249 座真实城市与酒店实景资料**（`src/geo/cities.ts`、`src/geo/climate.ts`、`src/geo/hotel-facts.ts`、`src/geo/season.ts`、`data/hotel-facts.json`、`cloud/sight-cf/src/pets-page.js`、`site/pets.html`）。
+- **新 / 修：离线分段补记、跨天冷重启摘要归档与晚间补拍对齐**（`src/world.ts`、`src/world-plan.ts`、`src/world-photo.ts`、`src/world-purse.ts`）：
+  - 新增持久化 `lastDayDigest` 防止跨天冷重启被 `rebuildPlan` 覆盖导致昨日摘要丢失，剔除 `rest` 取消的活动并限制前日摘要 3 天内有效、剥离饭点前缀；
+  - 补齐 `willEmitStayReview` 与 `stayTick` 早退路径的一致性，避免离线回顾被早退分支吞掉；晚间补记放出白昼留影实况后记录 `pendingBackfillPhoto`，供主对话随即调用 `journey_photo` 时对齐白天景点与钟点。
+- **新 / 修：等你模式（`waitMode`）与工作日分级排程（`weekdaySpotMode`）**（`src/config.ts`、`src/state.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world.ts`、`src/world-webui.ts`、`src/ui.ts`）：
+  - `accumulateOnlineMs` 仅在 `staying` 计入并按倍速 `speedNow()` 换算、留存上限扩至 400 天、`alignToReal` 同步平移日期键、`stop()` 清零计时锚点；
+  - `eveningStayCheckedKey` 持久化防止撤回后 60 秒或重启反悔；`waitMode` 超周先发 `announceReturnHome('limit')` 预告且不诱导 `journey_go_to`；`uiSnapshot()` 透出 `waitMode`、`stayDays` 与 `announce.isReturn`；
+  - 工作日按目的地 `moment.dateKey` 判定，`meals_only` 跳过日出与节日外出格并支持 `journey_plan_change` 临时加格，晚到 0 景点不占 `coreSpotDayKey`，`normal` 模式恢复原 `planSeed` 兼容；修复 `dailyErrandHint` 不误伤 `回家` 且不给出无效 `time="现在"`。
+
+## 2.15.16 — 2026-12-07（明日预约动身闭环、吉隆坡 196 城、面板 announce 展示与两轮前后端/UI 审查修复）
+
+- **新 / 修：明日预约动身完整闭环与防误触护栏（`src/world.ts`、`src/ui.ts`、`src/world-webui.ts`、`dist/webui.js`）**：
+  - `journey_go_to` 正式支持 `when="tomorrow"`（含 `announceDepartOn` / `announceCityId` / `announceModeId` / `announceModeWord`），仅预约次日出发而不立刻发车，并于次日自动履行、`journey_stay` 一并撤回四字段、`goHome` 回程分支同步清空既有预约；
+  - `UiSnapshot.announce` 透出明日动身计划，`now` 面板新增 `announceBox` 实时展示下一站、出行方式与计划日期（并补齐 `TEXT.en` 原缺失的 `returnHome`、`resetSpeed`、`resetSpeedTitle`、`returning`、`returnTitle` 等键）；
+  - 紧盘缠触发 `noFly()` 时，`when="tomorrow"` 预约飞机明确返回「眼下盘缠吃紧，明天暂时没法订机票」且拒单门禁置于 `holdingPledge` 之前，确保拒单不毁有效同行约定；次日履行清空 `announce*` 后先 `persist()` 再进 `moveOn()`。
+- **新：新增马来西亚吉隆坡 `kualalumpur`（全量 196 城）与本地 `MY` 餐食目录**（`src/geo/cities.ts`、`src/plan/dayplan.ts`、`cloud/sight-cf/src/pets-page.js`、`site/pets.html`）。
+- **修：前端交互、轮询报错与深色对比度审查收口（`dist/webui.js`、`dist/webui.css`）**：
+  - 轮询失败改为写入独立 `.jr-poll-err` 警告横幅，不再复用 `.jr-alert` 也不再 `app.replaceChildren` 清空整页；`depart` 按钮失败后在 `.finally` 按 `!s.canDepart` 解锁；`invite` 页结合 `b.canPost` 同步禁用状态与不可发原因；修复 `cap.backendCaps || cap.backend || {}` 取值；
+  - `.jr-app` 浅色与两套暗色块补全 `--jr-bad` 与 `color-scheme: dark`，提高 `.jr-ride .jr-bar` 轨道对比度，并紧邻 `.jpe-status-bar.is-bad` 补齐 `.jpe-status-bar.is-warn`。
+
+## 2.15.15 — 2026-12-06（深色模式全量适配）
+
+- **全量深色模式适配与对比度修复**：
+  - `dist/webui.css`：在 `.jr-app`、`[data-new="1"]` 版本徽章及 `.jr-help` 区域补齐宿主显式 `data-color-mode` / `color-scheme` / `data-theme` 深色选择器与浅色模式防误触发护栏；新增 `--jr-paper`、`--jr-muted`、`--jr-warn`、`--jr-on-accent`、`--jr-del-bg`、`--jr-sel-bg`、`--jr-sel-line` 语义变量。
+  - 修复「我们一起定的行程（`.jr-plan*`）」、提示词编辑器对比/选区（`.jpe-diff-*` / `.jpe-mod-*`）与警告角标在深色模式下的硬编码纯白与黑底配色；`dist/webui.js` 内联错误提示颜色改用 `var(--jr-err,#b3261e)`。
+
+## 2.15.14 — 2026-12-06（IPC/1 提示词中心深修、ComfyUI 负向清零、参考图严禁降级与生图界面整合）
+
+- **修：IPC/1 提示词中心多处契约与运行时对齐（J1–J7）**：
+  - `comfy.ts`：`ComfyRequest` 新增 `clearNegative` 显式清空负向节点；显式指定 `negative` / `negativeNode` 遇节点缺失或与正向节点冲突时必须报错，不再吞错静默跳过；新增并导出只读静态探测 `probeComfyNegative()`；
+  - `photo.ts`：`PhotoRequest` 新增 `forbidRefDrop`，`center` 模式下参考图被拒后严禁静默去掉参考图重发；
+  - `world-photo.ts`：对齐云端各协议真实参考图上限（方舟 10 / Gemini 6 / OpenAI 4 / 千问 3）、`character` 仅面部与全身数量区分、太阳高度角 `centerTimePhase`、单次快照锁、`centerCastConfigured` 与 `override.negative` 透传、动态 `coverage`、以及完整 `centerPromptPreview`（`protocolVersion` / `purpose` / `draftDocument` / `builtin` 只读 / `recorded` / `subject` / `libraryHint`）；
+  - `photo-book.ts`：`PhotoRecord` 持久化 `generations` 历史重拍代次；
+  - `prompt-editor.ts` & `world-webui.ts`：草稿写入加 `guardWrite` 门禁、`saveImageSettings` 在 `center` 模式下拦截本地经典提示词篡改、`album.regen` 在缺 `sceneSnapshot` 时拒绝 `current` 冒充重拍。
+- **改：合并「生图设置」与「生图提示词」为统一 6 主页签 `panels.prompts`（「生图与提示词」）**：
+  - 默认首开「提示词规则」（支持中心只读横幅、预览与旧版导出 JSON），切换「后端与参数」集中配置服务商、ComfyUI 与自动只读隐藏休眠字段；保留 `panels.settings` 轻量转发别名；
+  - `panels.album` 去除重复的 `photoDir` 保存表单，显示 `promptMeta` 回执与 `generations` 代次，并拆分为「按原提示词重拍（recorded）」与「按当前规则重拍（current）」双按钮；同步用官方 `describe-export` 重建 `describe.json`。
+
+## 2.15.13 — 2026-12-06（在家不再凭空排满一天；她加景点是一格一格加）
+
+**读者 donahuema 报的**：2.15.12 让 home 能排本地日程，但 `ensureHomeDayPlan()` 走的是 `planDay(shape:'full')` —— 主人只说一句「走吧」、她调一次 `journey_eat`，插件就按城市景点库把整天排满（上午夫子庙、下午秦淮河、还配了公交）。她读回执后当成**主人安排的**，在 QQ 上对质「下午说好了要去夫子庙」，还写进了日记；而 `ownerPlans` 是空的。
+
+- **修**：`planDay()` 新增 `bare` 参数，只放「起床／三餐／回家／睡」，**一个景点都不排**；`ensureHomeDayPlan()` 传 `bare: true`。实测一次 `journey_eat` 之后的日程只有 6 格，activity 为 0。
+- **修**：`changePlan()` 原来在「没有 activity 格」时回「今天该逛的都逛完了」—— 骨架里本来就没有，于是「下午去鹅岭」还是排不进去。现在改成**新增一格**（14:30，或现在之后半小时，最晚压到 17:30），回执写明「这一格是你自己定的，别的时段还空着」。
+- 判据：**在家没有「到达」这回事，就不该有默认行程。**
+- 测试：`home-dayplan.test.mjs` 加 2 条 —— 吃饭不许凭空冒出景点（并检查三餐/回家/睡都在）；骨架里加的景点只有一格、时段合理、回执交代来源。1423/1423 + ui-smoke 31/31。
+
+## 2.15.12 — 2026-12-05（在家也能排本地一日游；修提示词里一个已删除的工具）
+
+- **新：`phase=home` 也能排当天的日程**（`src/world-plan.ts`）
+  - 原来 `this.plan` 只在旅行时构建，在家恒为 `null`，于是 `journey_plan_change` / `journey_set_slot` / `journey_eat` 三个入口在家全部落到「日程还没排出来」「她这会儿不在城里待着」—— 当天来回的市内安排（下午去鹅岭、晚上吃火锅）进不了 state、不出行程卡、不进日记。
+  - 新增 `ensureHomeDayPlan()`：在家按当前城市惰性建一份轻日程，**住宿固定「自己家」**，不掷住宿、不查酒店、不拉邻居与邀约 —— 否则会生成「今晚住进某某酒店」这种假事实，还白花一次联网查询。
+  - 只放开这三个入口；其余二十多处 `phase !== 'staying'` 的守卫照旧按 phase 挡住，日记 / 照片 / 碰面 / 账本不会因为这个字段出现就误触发。
+  - 新增 `test/home-dayplan.test.mjs` 4 条（起始为 null、改景点、改作息+找馆子、路上仍拒绝）；另实测 `tick()` 不会把 home 日程换回酒店版。
+- **修：`ENV_PROMPT.md` 还引用已删除的 `journey_owner_plan`**（读者反馈）
+  - 2.15.10 为守住 23 个工具上限没加这个工具、改成面板写入，但提示词那一句忘了同步 —— 她照那句话去调，只会拿到「工具不存在」。
+  - 改成「要加一段或删一段，让他去「她此刻」面板里改 —— 你手上没有增删它的工具，别去编一个」。
+- 测试：`test/*.test.mjs` 1421/1421、`ui-smoke` 31/31。
+
+## 2.15.11 — 2026-12-05（碰面到期：超期不再连播「这是最后一天」）
+
+- **修：约定天数满了、她当天没动身时，「最后一天」连着两天播**（`src/world-social.ts`）
+  - 读者 zzy1053 实测：3 天的约，12-04 收到「今天是第 3 天，这是最后一天，明天就各走各的」，12-05 又收到「今天是第 4 天，这是最后一天，明天就各走各的」——同一句话连播两天，读起来就是「昨天说散伙，今天还在一起」。
+  - 根因是 `n >= p.days` 两档写法，`n > p.days` 没有单独分支，超期后每天都落进「最后一天」。
+  - 改成三档：还剩 N 天 / 最后一天 / 日子已经待满、人还都在。
+  - 措辞按 `world-purse.ts` 那条同款判据 —— **待满了不是她的失约**：不说「还剩 0 天」，也不再说「最后一天」。
+  - `test/mate-line.test.mjs` 加 2 条（超期不出现「最后一天」、第 3 天与第 4 天不是同一句）。
+- 测试：`test/*.test.mjs` 1417/1417、`ui-smoke` 31/31。
+
+## 2.15.10 — 2026-12-05（共同行程：主人在面板写意向，她自己照着排）
+
+- **新：我们一起定的行程**（`src/state.ts`、`src/world-webui.ts`、`src/ui.ts`、`dist/webui.js`、`dist/webui.css`、`ENV_PROMPT.md`）
+  - `state.ownerPlans`：城市 / 天数 / 想做的事 / 备注 / 来源（他定的 / 一起定的），最多 12 段，老存档读进来是空数组。
+  - 「她此刻」页新增卡片：填城市名、天数、想做的事，可逐条删除。城市按城市表校验——**凑不出真名字就拒绝**。
+  - 提示词变量 `{{journey.ownerPlan}}` 让她每轮都看得见，并写明「是意向，不是待办清单，不用一项项勾」。
+  - **不新增工具**：默认工具数已卡在 Token 预算上限（23 个），再加一格整份 payload 就顶上去。改成「面板写 + 提示词读」。
+  - 判据不变：面板不给「让她现在就去某地」。这里写的是意向，什么时候走由她定。
+  - 新增 `test/owner-plan.test.mjs` 4 条。
+- 测试：`test/*.test.mjs` 1415/1415、`ui-smoke` 31/31。
+
+## 2.15.9 — 2026-12-05（接入「生图提示词中心」IPC/1：只读消费、执行回执与写通道闸门）
+
+- **接入外部「生图提示词中心」只读发布包（`src/image-prompt-center/`、`src/config.ts`、`src/world-photo.ts`、`src/world.ts`）**：
+  - 新增 `imagePromptSource`（`builtin` / `center`，默认 `builtin`）与随包分发的 IPC/1 运行时（`runtime/{schema,compile,store}.mjs`，与 life 同一份实现）。**磁盘上出现 v2 发布包不会自动切换** —— 切不切由用户在「生图设置」页决定。
+  - 新增消费者适配器 `ImagePromptCenter`：`active.json` 校验（协议/版本/引擎/sha256）、LKG 缓存（`<dataDir>/journey-prompt-center-cache/v2/last-good.json`，只在完整编译成功后更新）、`status` 四态（builtin / current / cached / blocked）。发布包损坏时退回上次验证成功的版本并记日志；连 LKG 都没有时**在调用图片接口之前**失败。
+  - `maybePhoto()` 增加 center 分支：正向/负向由发布规则编译，参考图按发布 `referencePolicy` × 后端实际上限收敛；照片记录新增 `promptMeta`（revision / releaseHash / engineId / sceneSnapshot / moduleSeed / usedModuleIds / positive / negative / negativeAction / referenceIds / referenceHashes / backendFingerprint / cfg / warnings），重载时按白名单归一不丢字段。
+- **重拍两种语义贯通（`src/world-photo.ts`、`src/world-webui.ts`）**：
+  - `regen` 新增第三参 `mode`：`current`（默认）用**历史场景快照 + 当前发布规则**重编译；`recorded` 用这张照片当初的正文与负向原样重试。老调用方（只传 handle + prompt）行为不变。
+  - 夜拍 `cfg` 判据收敛为单点 `comfyCfg`：重拍旧照片时跟着旧记录走，不再因为「现在是白天」把 3.3 丢回默认值。
+- **写通道闸门与迁移导出（`src/prompt-editor.ts`、`src/world.ts`、`src/world-webui.ts`）**：
+  - 新增 `guardWrite` 依赖并在服务层单点拦截正文/方案/模块/模板/回滚写入（面板与工具共用同一处闸门，不各写一份）；`checkModelSwitch` 在接管后直接返回 `managed-externally`，「随模型自动切换」不再悄悄顶掉中心规则。
+  - 新增 `imagePromptCapabilities`（跨面板，`testGenerate=false`，`coverage.cover=unavailable`）、`imagePromptPreview`（只读，不写相册/不调图片接口）、`imagePromptExportLegacy`（只给提示词白名单，不夹带密钥与工作流）。
+- **负向语义与时段口径修正（`src/comfy.ts`、`src/clock.ts`）**：
+  - ComfyUI 负向：**显式非空的负向找不到节点时明确报错**（原来静默跳过，用户填的字一个都没生效且看不出来）；空串（明确清空）与仅夜间补语仍不报错。
+  - `clock.ts` 导出 `dayPartOf()`，`centerTimePhase()` 改为由它派生 —— 一天的分界全仓只此一张表，不再有「提示词说天没亮、规则按白天挑模块」。
+- **面板（`dist/webui.js`）**：「生图设置」页新增「提示词从哪儿来」开关与状态行（已接入 / 上次验证的版本 / 找不到发布包）；「提示词」页在中心模式下顶部挂只读横幅，保存/方案/模块/回滚关闭而查看与导出仍可用。
+
 ## 2.15.8 — 2026-12-05（换酒店防暴涨/防透支/退差价四重修补与跨日条子隔离）
 
 - **换酒店价格上限与权重抽取防失控（`src/plan/lodging.ts`、`src/world-plan.ts`）**：

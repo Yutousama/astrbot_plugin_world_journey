@@ -84,6 +84,12 @@ export interface UiPhoto {
    * 给空串而不是 `undefined`，前端少一个分支。
    */
   readonly prompt: string;
+  /** 生成这张用过的参考图文件名（旧记录为 undefined）。 */
+  readonly refs?: readonly string[];
+  /** IPC/1 提示词执行回执（旧记录为 undefined）。 */
+  readonly promptMeta?: unknown;
+  /** 历史重拍代次（旧记录为 undefined）。 */
+  readonly generations?: readonly unknown[];
 }
 
 /**
@@ -120,6 +126,21 @@ export interface UiSnapshot {
    */
   readonly tzLabel: string;
   readonly mode: 'home' | 'traveling' | 'staying';
+  /** 单 33：景点排布模式（默认 free = 由鱼自行排布；auto = 自动排满）。 */
+  readonly spotSchedulingMode?: 'free' | 'auto';
+  /**
+   * 你们一起商量好的行程（2026-12-05）。
+   *
+   * 面板只读展示 + 增删入口；**没有「立刻送她去」** —— 什么时候走由她定。
+   */
+  readonly ownerPlans?: readonly {
+    readonly id: string;
+    readonly cityName: string;
+    readonly days: number;
+    readonly spot: string;
+    readonly note: string;
+    readonly source: 'owner' | 'both';
+  }[];
   readonly place: {
     readonly id: string;
     readonly name: string;
@@ -152,6 +173,8 @@ export interface UiSnapshot {
   readonly timeline: readonly UiTimelineItem[];
   readonly trip: {
     readonly days: number;
+    readonly stayDays?: number;
+    readonly waitMode?: boolean;
     readonly visited: number;
     readonly spent: number;
     readonly budget: number;
@@ -175,6 +198,12 @@ export interface UiSnapshot {
    */
   /** 正在往回走。面板据此把「叫她回来」换成「正在回来」，不让连点。 */
   readonly returning: boolean;
+  /** 回家方式配置：ask 先问用户 / travel 真实在途 / instant 立刻飞回。 */
+  readonly returnHomeMode?: 'ask' | 'travel' | 'instant';
+  /** 发车模式（单 41）：内部值 + 中文标签 + 中文选项列表。 */
+  readonly departMode?: 'pet_decide' | 'ask_user' | 'auto';
+  readonly departModeLabel?: string;
+  readonly departModeOptions?: readonly { value: 'pet_decide' | 'ask_user' | 'auto'; label: string }[];
   readonly work: {
     readonly city: string;
     readonly gig: string;
@@ -226,6 +255,11 @@ export interface UiSnapshot {
       readonly days: number;
       readonly daysLeft: number;
       readonly here: boolean;
+      readonly partyCheck?: {
+        readonly checkedAt: string;
+        readonly status: 'arrived' | 'en_route' | 'bailed' | 'stale' | 'waiting';
+        readonly summary: string;
+      } | null;
     } | null;
   } | null;
 
@@ -354,6 +388,21 @@ export interface UiSnapshot {
    * 留空是默认状态：这个扩展谁装都行，收件人由装的人自己填。
    */
   readonly feedbackEmail: string;
+  /** 单 30：当前生效的作息与三餐时间（已归一化）。 */
+  readonly schedule?: {
+    readonly wakeHour: number;
+    readonly sleepHour: number;
+    readonly breakfastHour: number;
+    readonly lunchHour: number;
+    readonly dinnerHour: number;
+  };
+  /** Staying 期间预约的「明天动身」计划；非 staying 或无预约时为 null。 */
+  readonly announce?: {
+    readonly on: string;
+    readonly city: string;
+    readonly mode: string | null;
+    readonly isReturn?: boolean;
+  } | null;
 }
 
 /** 引导只看一次。清掉它（换浏览器、重装）会再看一遍，不是坏事。 */

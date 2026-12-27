@@ -51,6 +51,9 @@ export const PUBLIC_FILE = 'journey-public.json';
  */
 export const FARE_MAX = 20_000;
 
+/** 跨城包车（20–5000 km 含豪华档）单笔上限。 */
+export const CROSS_CITY_FARE_MAX = 50_000;
+
 /** 超过预算这个比例 → 记账但提醒。不是拒收：钱真花了不能不记。 */
 export const FARE_ODD_PCT = 0.1;
 
@@ -78,7 +81,7 @@ export const PENDING_WARN_FILES = 500;
 
 export type RideKind = 'normal' | 'rare' | 'special' | 'rental';
 
-/** 白名单后的七个字段。多的一律不认。 */
+/** 白名单后的字段（跨城包车 `crossCity === true` 时额外放行四个跨城字段）。 */
 export interface RideRecord {
   schema: 1;
   id: string;
@@ -89,6 +92,10 @@ export interface RideRecord {
   kind: RideKind;
   /** 细节全在这里，原样引用进日记。空串表示对方没写，日记就不提这一条。 */
   note: string;
+  crossCity?: boolean;
+  fromCityId?: string;
+  toCityId?: string;
+  distanceKm?: number;
 }
 
 export type RideStatus = 'applied' | 'rejected';
@@ -107,6 +114,10 @@ export interface RideApplied {
   readonly atClamped?: boolean;
   /** `rental` 表示房车等租赁账单，日记独立渲染不混入「叫了 N 次车」。 */
   readonly kind?: RideKind;
+  readonly crossCity?: boolean;
+  readonly fromCityId?: string;
+  readonly toCityId?: string;
+  readonly distanceKm?: number;
   /** 通过校验的记录才有；被拒的留着也没人能引用。 */
   readonly note?: string;
 }
@@ -224,12 +235,27 @@ export function validateRide(pf: PendingFile, ctx: ValidateContext): ValidateRes
   const cityId = typeof o.cityId === 'string' ? o.cityId.trim().toLowerCase() : '';
   if (!cityId || !ctx.cityExists(cityId)) return { ok: false, reason: 'city' };
 
+  const crossCity = o.crossCity === true;
+  const maxFare = crossCity ? CROSS_CITY_FARE_MAX : FARE_MAX;
   const fare = Number(o.fare);
-  if (!Number.isInteger(fare) || fare <= 0 || fare > FARE_MAX) return { ok: false, reason: 'fare' };
+  if (!Number.isInteger(fare) || fare <= 0 || fare > maxFare) return { ok: false, reason: 'fare' };
 
   const kind = o.kind;
   if (kind !== 'normal' && kind !== 'rare' && kind !== 'special' && kind !== 'rental') {
     return { ok: false, reason: 'kind' };
+  }
+
+  let fromCityId: string | undefined;
+  let toCityId: string | undefined;
+  let distanceKmVal: number | undefined;
+  if (crossCity) {
+    toCityId = typeof o.toCityId === 'string' ? o.toCityId.trim().toLowerCase() : '';
+    if (!toCityId || !ctx.cityExists(toCityId)) return { ok: false, reason: 'city' };
+    const rawFrom = typeof o.fromCityId === 'string' ? o.fromCityId.trim().toLowerCase() : '';
+    if (rawFrom && !ctx.cityExists(rawFrom)) return { ok: false, reason: 'city' };
+    fromCityId = rawFrom || cityId;
+    const kmRaw = Number(o.distanceKm);
+    if (Number.isInteger(kmRaw) && kmRaw > 0 && kmRaw <= 10_000) distanceKmVal = kmRaw;
   }
 
   /*
@@ -254,6 +280,7 @@ export function validateRide(pf: PendingFile, ctx: ValidateContext): ValidateRes
       fare,
       kind,
       note: noteRaw.slice(0, NOTE_MAX),
+      ...(crossCity ? { crossCity: true, fromCityId, toCityId, ...(distanceKmVal ? { distanceKm: distanceKmVal } : {}) } : {}),
     },
   };
 }
@@ -345,6 +372,14 @@ export function settle(input: SettleInput): SettleResult {
       dateKey,
       status: 'applied',
       ...(rec.kind === 'rental' ? { kind: 'rental' as const } : {}),
+      ...(rec.crossCity
+        ? {
+          crossCity: true,
+          ...(rec.fromCityId ? { fromCityId: rec.fromCityId } : {}),
+          ...(rec.toCityId ? { toCityId: rec.toCityId } : {}),
+          ...(rec.distanceKm ? { distanceKm: rec.distanceKm } : {}),
+        }
+        : {}),
       ...(atClamped ? { atClamped: true } : {}),
       ...(rec.note ? { note: rec.note } : {}),
     });
@@ -384,11 +419,18 @@ export interface PublicInput {
   readonly worldNow: number;
   readonly speed: number;
   readonly phase: string;
-  readonly city: { readonly id: string; readonly name: string; readonly tz: string };
+  readonly city: {
+    readonly id: string;
+    readonly name: string;
+    readonly tz: string;
+    readonly country?: string;
+    readonly tags?: readonly string[];
+  };
   readonly leg: {
     readonly fromId: string; readonly toId: string;
     readonly fromName: string; readonly toName: string;
     readonly modeId: string;
+    readonly crossCityCharter?: boolean;
     readonly seatId?: string;
     readonly seat?: string;
     readonly seatMult?: number;
@@ -408,6 +450,14 @@ export interface PublicInput {
   readonly rest?: { readonly until: string } | null;
   readonly work?: { readonly cityId: string; readonly gig: string; readonly until: string } | null;
   readonly party?: { readonly with: readonly string[]; readonly days: number } | null;
+  /** 当前这一趟的稳定编号（在途/停留非空，回家后省略）。 */
+  readonly tripId?: string;
+  /** 本趟到家的时刻（不在家/尚未到家时省略）。 */
+  readonly homeAt?: string;
+  /** 上一趟的 tripId（回家结算后保留）。 */
+  readonly lastTripId?: string;
+  /** 上一趟到访城市快照（回家清空 tripVisited 前截取）。 */
+  readonly lastTripCities?: readonly { readonly id: string; readonly name: string }[];
   /**
    * **她接下来要去哪儿**（2026-11-11，鱼鱼出行作者提的接口申请）。
    *
@@ -442,6 +492,28 @@ export interface PublicInput {
   readonly seasonTag?: 'spring' | 'summer' | 'autumn' | 'winter';
   readonly weatherCode?: 'clear' | 'rain' | 'snow' | 'wind' | 'hot' | 'cold';
   readonly upcomingTripDays?: number | null;
+  readonly outfit?: { readonly hint: string; readonly text: string; readonly dateKey: string; readonly updatedAt: string } | null;
+  /** 单 34：只读公开投影——想去清单（城名/偏好标签，≤20 条×40 字、总长≤300）。 */
+  readonly wishlist?: readonly string[];
+  /** 单 37：Journey 侧只读投影——多趟离线归途队列（按 tripId 追加，单写者）。 */
+  readonly pendingReturnBundles?: readonly Record<string, unknown>[];
+  /** 单 37：P1 旅行睡眠切片（固定起点 14h TTL）。 */
+  readonly travelSleepSlice?: Record<string, unknown> | null;
+  /** 单 37：提示词空间标签（换房/睡眠联动）。 */
+  readonly promptSpaceTag?: string | null;
+  /** 单 37：只读睡眠三级仲裁结果。 */
+  readonly sleepArbitration?: Record<string, unknown> | null;
+  /** 单 37：当前住宿结构化房型信息。 */
+  readonly lodgingRoomTypeId?: string | null;
+  readonly lodgingSleepTag?: string | null;
+  /** 单 34：只读公开投影——当前计划路线（无计划 null）。 */
+  readonly plannedRoute?: {
+    readonly toCity?: string;
+    readonly toCityId?: string;
+    readonly days?: number;
+    readonly transportMode?: string;
+    readonly userSpots?: readonly string[];
+  } | null;
 }
 
 /**
@@ -475,14 +547,26 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     rest: input.rest ? { until: input.rest.until } : null,
     work: input.work ? { cityId: input.work.cityId, gig: input.work.gig, until: input.work.until } : null,
     party: input.party ? { with: [...input.party.with], days: input.party.days } : null,
-    city: { id: input.city.id, name: input.city.name, timezone: input.city.tz },
+    city: {
+      id: input.city.id,
+      name: input.city.name,
+      timezone: input.city.tz,
+      ...(input.city.country ? { country: input.city.country } : {}),
+      ...(input.city.tags ? { tags: [...input.city.tags] } : {}),
+    },
+    ...(input.tripId ? { tripId: input.tripId } : {}),
+    ...(input.homeAt ? { homeAt: input.homeAt } : {}),
+    ...(input.lastTripId ? { lastTripId: input.lastTripId } : {}),
+    ...(input.lastTripCities
+      ? { lastTripCities: input.lastTripCities.map((c) => ({ id: c.id, name: c.name })) }
+      : {}),
     leg: input.leg
       ? {
         fromId: input.leg.fromId,
         toId: input.leg.toId,
         fromName: input.leg.fromName,
         toName: input.leg.toName,
-        modeId: input.leg.modeId,
+        modeId: input.leg.crossCityCharter ? 'charter' : input.leg.modeId,
         ...(input.leg.seatId ? { seatId: input.leg.seatId } : {}),
         ...(input.leg.seat ? { seat: input.leg.seat } : {}),
         ...(typeof input.leg.seatMult === 'number' ? { seatMult: input.leg.seatMult } : {}),
@@ -514,6 +598,15 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     ...(input.seasonTag ? { seasonTag: input.seasonTag } : {}),
     ...(input.weatherCode ? { weatherCode: input.weatherCode } : {}),
     ...(input.upcomingTripDays !== undefined ? { upcomingTripDays: input.upcomingTripDays } : {}),
+    ...(input.outfit ? { outfit: { ...input.outfit } } : {}),
+    ...(input.wishlist ? { wishlist: [...input.wishlist] } : {}),
+    ...(input.plannedRoute !== undefined ? { plannedRoute: input.plannedRoute ? { ...input.plannedRoute } : null } : {}),
+    ...(input.pendingReturnBundles !== undefined ? { pendingReturnBundles: input.pendingReturnBundles } : {}),
+    ...(input.travelSleepSlice !== undefined ? { travelSleepSlice: input.travelSleepSlice } : {}),
+    ...(input.promptSpaceTag !== undefined ? { promptSpaceTag: input.promptSpaceTag } : {}),
+    ...(input.sleepArbitration !== undefined ? { sleepArbitration: input.sleepArbitration } : {}),
+    ...(input.lodgingRoomTypeId !== undefined ? { lodgingRoomTypeId: input.lodgingRoomTypeId } : {}),
+    ...(input.lodgingSleepTag !== undefined ? { lodgingSleepTag: input.lodgingSleepTag } : {}),
     rides: {
       supported: true,
       spendEnabled: money.enabled,
@@ -534,14 +627,15 @@ export function rideParagraph(applied: readonly RideApplied[], dateKey: string):
   const rows = applied.filter((a) => a.status === 'applied' && a.dateKey === dateKey && a.note);
   if (!rows.length) return '';
 
-  const rentals = rows.filter((a) => a.kind === 'rental');
-  const rides = rows.filter((a) => a.kind !== 'rental');
+  const specialRows = rows.filter((a) => a.kind === 'rental' || a.crossCity === true);
+  const rides = rows.filter((a) => a.kind !== 'rental' && !a.crossCity);
   const chunks: string[] = [];
 
-  for (const r of rentals) {
-    const n = (r.note ?? '').trim();
-    const tail = /[。．.！!？?]$/u.test(n) ? n : `${n}。`;
-    const line = n.includes(String(r.fare)) ? tail : `${tail}租金 ${r.fare} 元。`;
+  for (const r of specialRows) {
+    const cleaned = (r.note ?? '').trim().replace(/^\*\*特殊事件\*\*[：:\s]*/, '').trim();
+    const tail = /[。．.！!？?]$/u.test(cleaned) ? cleaned : `${cleaned}。`;
+    const suffix = r.kind === 'rental' ? `租金 ${r.fare} 元。` : `车费 ${r.fare} 元。`;
+    const line = cleaned.includes(String(r.fare)) ? tail : `${tail}${suffix}`;
     chunks.push(`\n\n**特殊事件**：${line}`);
   }
 
@@ -588,12 +682,24 @@ export interface LiveRide {
   readonly progress: number;
   readonly secondsToPickup: number;
   readonly secondsToDropoff: number;
+  readonly crossCity?: boolean;
+  readonly fromCityId?: string;
+  readonly toCityId?: string;
+  readonly distanceKm?: number;
+  readonly hours?: number;
+  readonly worldStartedAt?: string;
+  readonly worldArriveAt?: string;
 }
 
 const str = (v: unknown, max = 40): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const num = (v: unknown, max: number): number => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
+};
+const isoField = (v: unknown): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  return t && Number.isFinite(Date.parse(t)) ? new Date(t).toISOString() : undefined;
 };
 
 /**
@@ -613,6 +719,25 @@ export function parseLive(value: unknown, realNow: number): LiveRide | null {
   const id = str(o.id, ID_MAX);
   if (!id) return null;
 
+  const crossFields: Partial<LiveRide> = (() => {
+    if (o.crossCity !== true) return {};
+    const fromCityId = str(o.fromCityId, 40).toLowerCase();
+    const toCityId = str(o.toCityId, 40).toLowerCase();
+    const kmNum = Number(o.distanceKm);
+    const hrsNum = Number(o.hours);
+    const ws = isoField(o.worldStartedAt);
+    const wa = isoField(o.worldArriveAt);
+    return {
+      crossCity: true,
+      ...(fromCityId ? { fromCityId } : {}),
+      ...(toCityId ? { toCityId } : {}),
+      ...(Number.isInteger(kmNum) && kmNum > 0 && kmNum <= 5_000 ? { distanceKm: kmNum } : {}),
+      ...(Number.isFinite(hrsNum) && hrsNum > 0 && hrsNum <= 168 ? { hours: hrsNum } : {}),
+      ...(ws ? { worldStartedAt: ws } : {}),
+      ...(wa ? { worldArriveAt: wa } : {}),
+    };
+  })();
+
   return {
     id,
     // 只有 `charter` 会被前端当成包车；其余（含缺失、空串、没见过的值）都是叫车。
@@ -623,9 +748,10 @@ export function parseLive(value: unknown, realNow: number): LiveRide | null {
     from: str(o.from, 30),
     to: str(o.to, 30),
     cityName: str(o.cityName, 20),
-    fare: num(o.fare, FARE_MAX),
+    fare: num(o.fare, CROSS_CITY_FARE_MAX),
     progress: num(o.progress, 100),
     secondsToPickup: num(o.secondsToPickup, 86_400),
     secondsToDropoff: num(o.secondsToDropoff, 86_400),
+    ...crossFields,
   };
 }

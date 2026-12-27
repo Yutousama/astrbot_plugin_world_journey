@@ -23,13 +23,16 @@
 
 import {
   hubAcceptInvite,
+  hubAckJourneyInbox,
   hubAckTakenInvites,
   hubFetchCards,
   hubFetchFootprints,
+  hubFetchPartyStatus,
   hubFetchProfiles,
   hubFetchSignposts,
   hubFetchStatus,
   hubFindNeighbors,
+  hubLeaveInvite,
   hubListInvites,
   hubMyTakenInvites,
   hubPutCard,
@@ -38,6 +41,9 @@ import {
   hubReportPresence,
   hubReportSignpost,
   hubSendInvite,
+  hubSyncJourneyInbox,
+  type HubInboxEvent,
+  type HubPartyStatusResult,
 } from './hub-client.ts';
 
 /** 碰面用的时段。四档够粗，不会「错开六小时也算一起吃饭」。 */
@@ -300,6 +306,38 @@ export function normalizeMeetTargets(raw: unknown): MeetTargetsFix {
   if (errors.length) bits.push(`另有 ${errors.length} 个地址读不成网址，没用上`);
 
   return { bases: take, total, fixed: fixes.join('，'), note: bits.join('；'), error: '' };
+}
+
+/** 公共总服地址（二期联机唯一公共入口）。 */
+export const PUBLIC_HUB_URL = 'https://hub.cooppetsjourney.top';
+
+/** 精确判定地址是否指向公共老服域名（cooppetsjourney.top / www.cooppetsjourney.top）。 */
+export function isLegacyPublicMeetUrl(raw: unknown): boolean {
+  const fix = normalizeMeetUrl(raw);
+  if (fix.error || !fix.base) return false;
+  try {
+    const u = new URL(fix.base);
+    const host = u.hostname.toLowerCase();
+    if (host !== 'cooppetsjourney.top' && host !== 'www.cooppetsjourney.top') return false;
+    if (u.port) return false;
+    const p = u.pathname.replace(/\/+$/, '');
+    return p === '' || /^\/sight(\/|$)/i.test(p);
+  } catch {
+    return false;
+  }
+}
+
+/** 解析生效的 Hub 地址：优先显式 hubUrl；留空时仅当 meetUrl 首个目标命中公共老服才平滑迁流至公共 Hub。 */
+export function resolveEffectiveHubUrl(
+  cfg: { readonly hubUrl?: unknown; readonly meetUrl?: unknown } | null | undefined,
+): string {
+  const explicit = String(cfg?.hubUrl ?? '').trim();
+  if (explicit) return explicit;
+  const targets = normalizeMeetTargets(cfg?.meetUrl);
+  if (targets.bases.length > 0 && isLegacyPublicMeetUrl(targets.bases[0])) {
+    return PUBLIC_HUB_URL;
+  }
+  return '';
 }
 
 /**
@@ -1168,6 +1206,7 @@ export async function acceptInvite(
   id: string,
 ): Promise<{
   readonly ok: true;
+  readonly petId?: string;
   readonly withPet: string;
   readonly to: string;
   readonly days: number;
@@ -1581,4 +1620,39 @@ export async function fetchProfiles(opt: MeetOptions): Promise<ProfileBoard> {
   } catch {
     return EMPTY_PROFILE_BOARD;
   }
+}
+
+export async function fetchPartyStatus(opt: MeetOptions, inviteId: string): Promise<HubPartyStatusResult> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFetchPartyStatus(url, opt.token, inviteId);
+  }
+  return { ok: false, notSupported: true, status: 404 };
+}
+
+export async function leaveInvite(opt: MeetOptions, inviteId: string, reason = ''): Promise<boolean> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubLeaveInvite(url, opt.token, inviteId, reason);
+  }
+  return false;
+}
+
+export async function syncJourneyInbox(
+  opt: MeetOptions,
+  afterId = 0,
+): Promise<{ readonly ok: boolean; readonly events: readonly HubInboxEvent[]; readonly nextAfterId: number }> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubSyncJourneyInbox(url, opt.token, afterId);
+  }
+  return { ok: false, events: [], nextAfterId: afterId };
+}
+
+export async function ackJourneyInbox(opt: MeetOptions, eventIds: readonly number[]): Promise<boolean> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubAckJourneyInbox(url, opt.token, eventIds);
+  }
+  return false;
 }

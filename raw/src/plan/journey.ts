@@ -19,6 +19,7 @@ import { CITIES, cityById, isForeign, terrainOf } from '../geo/cities.ts';
 import { distanceKm, waypoints, haulOf, bearingDeg, angleBetween } from '../geo/distance.ts';
 import { climateOf, affinity } from '../geo/climate.ts';
 import { MODES, modeById, hoursFor, reachable, shipGrades, type ModeId, type TravelMode, type SeatGrade } from '../geo/modes.ts';
+import { tagsOfAxis, travelStyleWeight } from '../style-tags.ts';
 
 export interface Journey {
   readonly id: string;
@@ -57,7 +58,37 @@ export interface Journey {
    * **老状态里没有这一格** —— 读不到时到站按算式补记一次，不静默吞掉。
    */
   readonly fare?: number;
+  readonly crossCityCharter?: boolean;
+  readonly externalRideId?: string;
   readonly createdAt: string;
+  /*
+   * 单 41：在途 15 分钟安全撤改的持久凭据。购票当时锁死支付渠道和稳定票号，
+   * 中途切 payFromLife / moneyEnabled 都不能改变这一腿的退款路径。
+   */
+  /** 购票当时锁死的支付渠道，决定撤改时走哪条退款分支。 */
+  readonly paidVia?: 'life' | 'local' | 'untracked' | 'legacy';
+  /** 车票的稳定购票票号 `lp-tr-buy-${id}`，投递前后崩溃按同号幂等补投。 */
+  readonly spendPendingId?: string;
+  /** 内置租车的稳定购票票号 `lp-tr-car-${id}`（无租车时缺省）。 */
+  readonly carSpendPendingId?: string;
+  readonly ticketFare?: number;
+  readonly carFare?: number;
+  /** 真实 UTC 发车毫秒，15 分钟短窗从此刻起算。 */
+  readonly departedRealMs?: number;
+  /** 原票/租车票的终态，撤改时据此决定退款还是零退。 */
+  readonly origTicketStatus?: 'applied' | 'rejected' | 'pending';
+  readonly origCarStatus?: 'applied' | 'rejected' | 'pending';
+  /** 购票时实付的两账户份额，退款须退回同一份额。 */
+  readonly ownPaid?: number;
+  readonly allowancePaid?: number;
+  /** 内置租车退款时原票回执带回的份额（与 ownPaid/allowancePaid 分开记）。 */
+  readonly carOwnPaid?: number;
+  readonly carAllowancePaid?: number;
+  /** 原票/租车票的拒因（先持久化再归档回执）。 */
+  readonly ticketReason?: string;
+  readonly carReason?: string;
+  /** 本腿新租的车（local/内置租车都算）；撤改结清时仅释放本腿新租，保留此前已有车。 */
+  readonly carRentedHere?: boolean;
 }
 
 /** 目的地的距离档。比例是「多数时候不会走得太疯」。 */
@@ -183,9 +214,12 @@ export function pickDestination(args: {
    * 注意它只管距离，不管交通方式；能不能坐飞机由调用方另外决定。
    */
   maxKm?: number;
+  /** 二期 DLC 单 38：Life 广播的风格标签（只消费 travel 轴；空/损坏时不扰动任何权重与随机序列）。 */
+  styleTags?: readonly string[];
   rnd?: () => number;
 }): { city: City; km: number; band: string } | null {
   const rnd = args.rnd ?? Math.random;
+  const travelStyleTags = tagsOfAxis(args.styleTags, 'travel');
   const from = args.from;
   const visited = new Set(args.visited ?? []);
   const festivalNow = new Set(args.festivalIds ?? []);
@@ -342,11 +376,19 @@ export function pickDestination(args: {
      * 乘 0.55 之后，回访要先过方向与气候两道关才可能被挑到。仍然只是降权：
      * 半年在外面，回访本身正常，她要能回去 —— 只是得有个由头。
      */
-    else if (visited.has(x.c.id)) w *= 0.55;
+    /*
+     * 回程直达的目标城**不吃「无理由回访」降权**（单 2.21 Bug-1）。
+     * 它通常早就去过，原来 ×0.55 反而让没去过的绕路中转城（×3）挤掉直达路 ——
+     * 深圳→北京被随机拆到大连就是这么来的。直达优先，不必硬塞一晚中转。
+     */
+    else if (visited.has(x.c.id) && !(args.toward && x.c.id === args.toward.id)) w *= 0.55;
     const overlap = x.c.tags.filter((t) => from.tags.includes(t)).length;
     w *= 1 + Math.max(0, 2 - overlap) * 0.3;
     // 国外要过境，概率压低但保留 —— 半年里总该出去一趟。
     if (isForeign(x.c)) w *= 0.35;
+    if (travelStyleTags.length) {
+      w *= travelStyleWeight(x.c.tags.join(' '), travelStyleTags);
+    }
     return { ...x, w };
   });
   const total = scored.reduce((s2, x) => s2 + x.w, 0);
@@ -388,10 +430,37 @@ const LAND_NEIGHBORS: Record<string, readonly string[]> = {
   TH: ['MM', 'LA', 'KH', 'MY'],
   SG: ['MY'],                          // 柔佛长堤
   VN: ['CN', 'LA', 'KH'],
+  MY: ['TH', 'SG'],
   FR: ['BE', 'DE', 'IT', 'ES', 'CH', 'LU', 'AD', 'MC'],
   GB: ['FR'],                          // 英法海底隧道，所以伦敦到巴黎有火车
+  IE: [],
+  BE: ['FR', 'NL', 'DE', 'LU'],
+  NL: ['BE', 'DE'],
+  DE: ['FR', 'BE', 'NL', 'DK', 'PL', 'CZ', 'AT', 'CH', 'LU'],
+  AT: ['DE', 'CZ', 'SK', 'HU', 'SI', 'IT', 'CH', 'LI'],
+  CH: ['FR', 'DE', 'AT', 'IT', 'LI'],
+  CZ: ['DE', 'PL', 'SK', 'AT'],
+  PL: ['DE', 'CZ', 'SK', 'UA', 'BY', 'LT', 'RU'],
+  HU: ['AT', 'SK', 'UA', 'RO', 'RS', 'HR', 'SI'],
+  SK: ['CZ', 'PL', 'UA', 'HU', 'AT'],
+  ES: ['FR', 'PT', 'AD'],
+  PT: ['ES'],
   IT: ['FR', 'CH', 'AT', 'SI', 'SM', 'VA'],
+  SI: ['IT', 'AT', 'HU', 'HR'],
+  HR: ['SI', 'HU', 'RS', 'BA', 'ME'],
+  BA: ['HR', 'RS', 'ME'],
+  RS: ['HU', 'RO', 'BG', 'MK', 'ME', 'BA', 'HR'],
+  ME: ['HR', 'BA', 'RS', 'AL'],
+  RO: ['HU', 'UA', 'MD', 'BG', 'RS'],
+  BG: ['RO', 'RS', 'MK', 'GR', 'TR'],
+  GR: ['AL', 'MK', 'BG', 'TR'],
+  IS: [],                              // 冰岛孤悬北大西洋，不与任何国家接壤
   RU: ['CN', 'MN', 'KZ', 'FI', 'NO', 'EE', 'LV', 'LT', 'PL', 'BY', 'UA', 'GE', 'AZ'],
+  /* 2026-12-18 第九批单 31：北欧四国陆路相连（厄勒海峡大桥 / 瑞挪 / 瑞芬 / 挪芬边境）。 */
+  DK: ['DE', 'SE'],
+  SE: ['DK', 'NO', 'FI'],
+  NO: ['SE', 'FI', 'RU'],
+  FI: ['SE', 'NO', 'RU'],
   US: ['CA', 'MX'],
   BR: ['AR', 'UY', 'PY', 'BO', 'PE', 'CO', 'VE', 'GY', 'SR'],
   // 第二批：阿根廷挨着巴西/智利/玻利维亚/巴拉圭/乌拉圭；加拿大和墨西哥都只跟美国接壤
@@ -460,6 +529,35 @@ export function usableModesFor(from: City, to: City, km = distanceKm(from, to)):
  * **选目的地的时候必须先问这一句。** 不然会选出一座走不到的城市，
  * 然后在下游卡住 —— 表现不是报错，是她站在原地不动，或者凭空传送。
  */
+const ISLAND_GROUPS: Readonly<Record<string, string>> = {
+  haikou: 'hainan',
+  sanya: 'hainan',
+  honolulu: 'hawaii',
+  santorini: 'santorini',
+  palermo: 'sicily',
+  catania: 'sicily',
+  syracuse: 'sicily',
+  sapporo: 'hokkaido',
+  naha: 'okinawa',
+};
+
+/** 判定两座城市之间是否支持跨城包车（同陆路且不跨海岛）。 */
+export function canCrossCityCharter(from: City, to: City): { ok: boolean; reason?: string } {
+  if (from.id === to.id) {
+    return { ok: false, reason: `她就在${to.name}，不算跨城。` };
+  }
+  if (!landLinked(from.country, to.country)) {
+    return { ok: false, reason: `${from.name}到${to.name}隔海/跨洋没有直连公路，没法跨城包车，改坐飞机或轮船吧。` };
+  }
+  if ((from.region === '中国台湾') !== (to.region === '中国台湾')) {
+    return { ok: false, reason: `${from.name}到${to.name}中间隔着海峡，没有陆路可走，没法跨城包车。` };
+  }
+  if ((ISLAND_GROUPS[from.id] ?? '') !== (ISLAND_GROUPS[to.id] ?? '')) {
+    return { ok: false, reason: `${from.name}到${to.name}中间隔着海，没法直接跨城包车。` };
+  }
+  return { ok: true };
+}
+
 export function canTravel(from: City, to: City, km = distanceKm(from, to)): boolean {
   return usableModes(from, to, km).length > 0;
 }

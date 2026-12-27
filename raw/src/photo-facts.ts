@@ -9,14 +9,19 @@
  * - 若内核未写完整词且无后台 cognition，再退回 `photoPrompt()` 规则模板兜底。
  */
 import type { City } from './geo/cities.ts';
-import { spotLook, vistaOf } from './geo/cities.ts';
+import { spotLook, vistaOf, spotIndoorOf } from './geo/cities.ts';
 import type { Forecast } from './geo/amap.ts';
 import { spotProfile } from './geo/spot-profile.ts';
+import { resolveHighLatitudeLighting } from './geo/sky.ts';
 import { fmtHour } from './plan/dayplan.ts';
 import {
+  CITY_WINDOW_OVERRIDES,
+  cityWindowViewHint,
   cleanDoing,
+  clipPromptByWeight,
   daylitAt,
   isBareSpotDoing,
+  lightingSlotOf,
   minimalLightPart,
   onRoadRoutePhrase,
   onRoadScenePhrase,
@@ -24,9 +29,12 @@ import {
   sceneSun,
   shotIsNight,
   skyOf,
+  weatherCodeOf,
   type PhotoSubject,
   type SceneSun,
 } from './photo.ts';
+
+export { CITY_WINDOW_OVERRIDES };
 
 export interface PhotoFactsInput {
   readonly city: City;
@@ -48,9 +56,12 @@ export interface PhotoFactsInput {
   readonly cast?: string;
   readonly personRefActive?: boolean;
   readonly libraryHint?: string;
+  readonly outfit?: string;
   readonly style?: string;
   readonly lang?: 'en' | 'zh';
   readonly companion?: string;
+  /** 住宿档位（budget/view/luxury/dingy）；仅酒店房间场景由调用方传入。 */
+  readonly lodgingTier?: 'budget' | 'view' | 'luxury' | 'dingy';
 }
 
 export interface PhotoFacts {
@@ -78,9 +89,16 @@ export interface PhotoFacts {
   readonly cast: string;
   readonly personRefActive: boolean;
   readonly libraryHint: string;
+  readonly outfit: string;
   readonly companion: string;
   readonly visualCue: string;
   readonly skySummary: string;
+  /** 酒店 view/luxury 档窗景覆写（英文 windowViewHint）；其他情况为空串。 */
+  readonly windowViewHint: string;
+  /** 高纬度通用光照标签（white_night_twilight / polar_blue_hour / aurora_eligible）。 */
+  readonly highLatitudeLabels: readonly string[];
+  /** 高纬度通用光照英文短语（纯室内景点已屏蔽）。 */
+  readonly lightingSetting: string;
   readonly style: string;
   readonly lang: 'en' | 'zh';
   /** 给事件正文 / `journey_now` 看的紧凑一行硬事实（不带示范句，防复读）。 */
@@ -139,12 +157,15 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
   });
 
   const spotOwn = sky || onRoad ? '' : spotLook(input.city.id, spot);
+  const metaIndoor = spotIndoorOf(input.city.id, spot);
   const indoor = Boolean(spot)
     && !onRoad
     && !sky
     && subject === 'ground'
-    && !spotOwn
-    && spotProfile(spot).indoor;
+    && (metaIndoor !== undefined
+      ? metaIndoor
+      : (!spotOwn && spotProfile(spot).indoor));
+  const windowViewHint = cityWindowViewHint(input.city.id, input.lodgingTier, spot);
 
   const spotSetting = spot ? spotProfile(spot).setting : '';
   const spotUrban = spot
@@ -177,7 +198,13 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
   const w = input.weather ?? null;
   const tempRaw = w ? (sun.daylit ? w.dayTemp : w.nightTemp) : null;
   const tempC = typeof tempRaw === 'number' && Number.isFinite(tempRaw) ? tempRaw : null;
-  const weatherText = (w ? phaseWeather(w, sun.daylit) : String(input.weatherText ?? '')).trim();
+  const weatherTextRaw = (w ? phaseWeather(w, sun.daylit) : String(input.weatherText ?? '')).trim();
+  /* 纯室内景点不把室外雨雪天气带进事实包 / 导演简报（窗景档除外）。 */
+  const weatherText = (indoor && !windowViewHint) ? '' : weatherTextRaw;
+  const hlight = resolveHighLatitudeLighting(
+    input.city.lat ?? 0, input.month, lightingSlotOf(h), weatherCodeOf(weatherTextRaw),
+  );
+  const lightingSetting = (indoor && !windowViewHint) ? '' : hlight.lightingSetting;
   const clothingHint = indoor ? '' : clothingForTemp(tempC);
   const feel = onRoad ? '' : String(input.feel ?? '').trim();
 
@@ -210,6 +237,7 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
   const personRefActive = Boolean(castOn && input.personRefActive);
   const cast = castOn && !personRefActive ? String(input.cast ?? '').trim() : '';
   const libraryHint = String(input.libraryHint ?? '').trim();
+  const outfit = castOn ? String(input.outfit ?? '').trim() : '';
   const dish = subject === 'food' ? String(input.dish ?? '').trim() : '';
   const companion = String(input.companion ?? '').trim();
 
@@ -275,9 +303,13 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
     cast,
     personRefActive,
     libraryHint,
+    outfit,
     companion,
     visualCue,
     skySummary,
+    windowViewHint,
+    highLatitudeLabels: hlight.labels,
+    lightingSetting,
     style,
     lang,
     summaryLine,
@@ -297,10 +329,18 @@ export function buildCognitionPromptBrief(facts: PhotoFacts, fallbackHint = ''):
     `- 时刻与自然光：${facts.dateLabel}，太阳高度 ${Math.round(facts.sun.alt)}°，实况为「${facts.daylightGuard}」`,
   ];
   if (facts.skySummary) lines.push(`- 头顶实况天空：${facts.skySummary}`);
+  if (facts.windowViewHint) {
+    lines.push(`- 酒店窗景（强锁室内视角，从客房窗内向外看）：${facts.windowViewHint}`);
+  }
+  if (facts.lightingSetting) {
+    lines.push(`- 高纬度光照（必须保留以下光影设定）：${facts.lightingSetting}`);
+  }
   if (facts.weatherText || facts.tempC !== null) {
     lines.push(`- 实时天气与温度：${[facts.weatherText, facts.tempC !== null ? `${Math.round(facts.tempC)}℃` : ''].filter(Boolean).join('，')}`);
   }
-  if (facts.clothingHint && facts.castOn) {
+  if (facts.outfit && facts.castOn) {
+    lines.push(`- 当前穿搭：${facts.outfit}`);
+  } else if (facts.clothingHint && facts.castOn) {
     lines.push(`- 气温着装要求：${facts.clothingHint}`);
   }
   if (!facts.weatherText && facts.feel && !/不冷不热|没什么特别/.test(facts.feel)) {
@@ -348,11 +388,10 @@ export function sanitizeDirectorText(raw: string): string {
   // 拒绝明显无效/拒答/报错文本，使其回退到模板兜底
   if (s.length < 6) return '';
   if (/^(?:sorry|i cannot|i'm unable|无法|抱歉|对不起|错误|error)/i.test(s)) return '';
-  if (s.length > 360) {
-    const cut = s.slice(0, 360);
-    const stop = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('.'), cut.lastIndexOf('，'), cut.lastIndexOf(','));
-    s = (stop >= 120 ? cut.slice(0, stop + 1) : cut).trim();
-  }
+  // 单 9：去掉 360 字符硬切，改走整数码点权重路径（360 单位 = 7200 权）。
+  // 纯中文约 360 字、纯英文约 1028 字符都能完整保留，394 / 700 字符英文不再被砍掉末词。
+  // ellipsis:false 沿用主会话/后台导演词不带省略号的旧口径。
+  s = clipPromptByWeight(s, 360, { ellipsis: false });
   return s;
 }
 

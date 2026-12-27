@@ -10,7 +10,8 @@
  *   2. 晚 8 点后，**没有「只有夜里才能做的事」就回酒店**。
  *   3. 日出只能排在日出前 1-1.5 小时起（黄山夜爬就是这么来的），而且天亮得太晚的地方不排。
  */
-import { featureOf, nightIn, showsIn, type City, ferryTo } from '../geo/cities.ts';
+import { featureOf, nightIn, showsIn, type City, ferryTo, resolveSpotAvailability } from '../geo/cities.ts';
+export { resolveSpotAvailability } from '../geo/cities.ts';
 import { pilgrimAt, type Pilgrim } from '../geo/pilgrim.ts';
 import { localHour } from '../clock.ts';
 import { sunTimes, sunriseWorthIt } from '../geo/sky.ts';
@@ -18,9 +19,15 @@ import { lodgingLabel, type Lodging } from './lodging.ts';
 import { isWet, isMurky, feelOf, type Forecast } from '../geo/amap.ts';
 import { cnHolidayOn } from './holidays.ts';
 import { vistaOf } from '../geo/cities.ts';
+import { spotKindLine } from '../geo/spot-profile.ts';
 import { playLine } from '../geo/city-play.ts';
 import { pickSpotExtra, beachPlay, hotelEvening, idleSpots, spotRideOptions, type Leisure } from './leisure.ts';
 import { dineWith, midWith, nightWith, warmthStep } from '../mate-talk.ts';
+import { resolveDaySchedule, type ResolvedDaySchedule, type DayScheduleConfig } from '../config.ts';
+export { resolveDaySchedule, type ResolvedDaySchedule, type DayScheduleConfig } from '../config.ts';
+import {
+  tagsOfAxis, travelStyleWeight, tasteStyleWeight, pickWeightedDeterministic,
+} from '../style-tags.ts';
 
 export type BeatKind =
   | 'arrive' | 'wake' | 'sunrise' | 'breakfast' | 'activity'
@@ -91,9 +98,128 @@ export interface Beat {
   readonly pilgrim?: Pilgrim;
   /** 本节点是否已因生理需求低被顺延过一次（防止连拍无限向后漂移）。 */
   readonly careDeferred?: boolean;
+  /** 单 28：life 读条期间本格被顺延/标注（避免 hotel/night 先于读条结束）。 */
+  readonly deferredByLife?: boolean;
   /** 酒店夜间活动枚举（如 `bath` / `gym` / `pool`）及展示标签，供联动精准结算五维。 */
   readonly hotelAction?: string;
   readonly hotelLabel?: string;
+  /** 这一格挂的稳定预约餐 id（单 5）。顺延只改 `at`，id 不变。 */
+  readonly mealId?: string;
+  /** 这一格是否已经递过一次五维反哺（单 5）。 */
+  readonly lifeEffectSent?: boolean;
+  /** 单 33：超时兜底自动补的景点节拍。 */
+  readonly fallback?: boolean;
+}
+
+/** 单 33：本城当日开放候选池条目。 */
+export interface OpenSpotCandidate {
+  readonly spot: string;
+  /** 简短特色提示（类型/位置或城中标签）。 */
+  readonly hint: string;
+  /** 同行约定置顶项标注。 */
+  readonly tag?: string;
+}
+
+export interface OpenSpotPoolOptions {
+  /** 日期键（缺省用于推 ISO 星期）。 */
+  readonly isoWeekday?: number;
+  /** 本趟景点访问账本（按本城过滤）。 */
+  readonly spotVisits?: readonly { readonly dateKey: string; readonly cityId: string; readonly spot: string }[];
+  /** 直接给出的已访问景点名单（测试/调用方便）。 */
+  readonly visitedSpots?: readonly string[];
+  /** 直接给出的今日已排景点名单。 */
+  readonly plannedSpots?: readonly string[];
+  /** 今日计划（读取 beats 中带 spot 的节点）。 */
+  readonly plan?: DayPlan | null;
+  /** 今日补丁（读取本城本日 spot）。 */
+  readonly planPatches?: readonly { readonly dateKey?: string; readonly cityId?: string; readonly spot?: string; readonly kind?: string }[];
+  /** 同行约定偏好景点（或由 duoBridge.preferredSpots[city.id] 取）。 */
+  readonly duoPreferred?: readonly string[];
+  readonly duoBridge?: {
+    readonly preferredSpots?: Readonly<Record<string, readonly string[] | { readonly spots?: readonly string[] }>>;
+  } | null;
+  /** 最多返回数（默认 8）。 */
+  readonly limit?: number;
+  /** 二期 DLC 单 38：Life 广播的风格标签（只消费 travel 轴；空/坏标签保持原顺序）。 */
+  readonly styleTags?: readonly string[];
+}
+
+function isoWeekdayOfDateKey(dateKey: string): number {
+  const dow = new Date(`${dateKey}T12:00:00Z`).getUTCDay();
+  return Number.isFinite(dow) ? (dow === 0 ? 7 : dow) : 1;
+}
+
+function spotHintOf(city: City, spot: string): string {
+  const kind = spotKindLine(spot).replace(/^（|）$/g, '');
+  if (kind) return kind;
+  const tags = city.tags.filter((t) => t && !/^(江南|北方|南方|中国|古城|古都)$/.test(t)).slice(0, 2);
+  return tags.length ? `本城印象：${tags.join('、')}` : '本城景点';
+}
+
+/**
+ * 单 33：本城当日开放候选池（纯函数）。
+ *
+ * 源 `[...city.slots, ...city.spots]` 去重保序，剔除闭馆、本趟已访问与今天已排；
+ * 同行约定偏好（开放且未去过）按原顺序置顶并标「同行约定」，总数默认裁剪到 8。
+ */
+export function buildOpenSpotPool(
+  city: City,
+  dateKey: string,
+  opts: OpenSpotPoolOptions = {},
+): OpenSpotCandidate[] {
+  const weekday = opts.isoWeekday ?? isoWeekdayOfDateKey(dateKey);
+  const visited = new Set<string>();
+  for (const v of opts.spotVisits ?? []) {
+    if (v && v.cityId === city.id && v.spot) visited.add(v.spot);
+  }
+  for (const s of opts.visitedSpots ?? []) if (s) visited.add(s);
+  const planned = new Set<string>();
+  for (const s of opts.plannedSpots ?? []) if (s) planned.add(s);
+  for (const b of opts.plan?.beats ?? []) {
+    if (b.spot && b.spot.trim()) planned.add(b.spot.trim());
+  }
+  for (const p of opts.planPatches ?? []) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.cityId && p.cityId !== city.id) continue;
+    if (p.dateKey && p.dateKey !== dateKey) continue;
+    if (typeof p.spot === 'string' && p.spot.trim()) planned.add(p.spot.trim());
+  }
+  const source = [...new Set([...city.slots, ...city.spots].filter((x) => typeof x === 'string' && x.trim()))];
+  const isOpen = (s: string): boolean => resolveSpotAvailability(s, weekday).status === 'open';
+  const available = (s: string): boolean => isOpen(s) && !visited.has(s) && !planned.has(s);
+
+  const prefEntry = opts.duoBridge?.preferredSpots?.[city.id];
+  const preferredRaw = opts.duoPreferred
+    ?? (Array.isArray(prefEntry) ? prefEntry : (prefEntry?.spots ?? []));
+  const limit = Math.max(1, Math.min(8, Math.floor(opts.limit ?? 8)));
+  const out: OpenSpotCandidate[] = [];
+  const seen = new Set<string>();
+  for (const s of preferredRaw) {
+    if (out.length >= limit) break;
+    if (!source.includes(s) || !available(s) || seen.has(s)) continue;
+    seen.add(s);
+    out.push({ spot: s, hint: spotHintOf(city, s), tag: '同行约定' });
+  }
+  const travelStyleTags = tagsOfAxis(opts.styleTags, 'travel');
+  const styleScoreOf = (s: string): number => (
+    travelStyleTags.length
+      ? travelStyleWeight(`${s} ${spotKindLine(s)}`, travelStyleTags, 0.75)
+      : 1
+  );
+  /* 只在有有效 travel 标签时按软权重稳定排序；空标签走原顺序，逐项不变。 */
+  const orderedSource = travelStyleTags.length
+    ? source
+      .map((s, i) => ({ s, i, w: styleScoreOf(s) }))
+      .sort((a, b) => (b.w - a.w) || (a.i - b.i))
+      .map((x) => x.s)
+    : source;
+  for (const s of orderedSource) {
+    if (out.length >= limit) break;
+    if (seen.has(s) || !available(s)) continue;
+    seen.add(s);
+    out.push({ spot: s, hint: spotHintOf(city, s) });
+  }
+  return out;
 }
 
 /**
@@ -326,7 +452,8 @@ export function pickFood(
   city: City,
   meal: 0 | 1 | 2,
   seed = '',
-  taste?: { readonly like?: readonly string[]; readonly dislike?: readonly string[] },
+  taste?: { readonly like?: readonly string[]; readonly dislike?: readonly string[]; readonly styleTags?: readonly string[] },
+  styleTags?: readonly string[],
 ): string {
   /*
    * **她的口味要能改结果，不只是记下来**（2026-11-08 Mr.Q：「鱼的口味系统」）。
@@ -341,6 +468,8 @@ export function pickFood(
    */
   const dislike = new Set((taste?.dislike ?? []).map((x) => String(x).trim()).filter(Boolean));
   const liked = (taste?.like ?? []).map((x) => String(x).trim()).filter(Boolean);
+  /* 单 38：味型软权重只消费 taste 轴；空/坏标签严格走原路径，不改任何取菜结果。 */
+  const tasteStyleTags = tagsOfAxis(styleTags ?? taste?.styleTags, 'taste');
   /*
    * **招牌菜先入池**（2026-11-13，Discussion #586）。
    *
@@ -390,7 +519,7 @@ export function pickFood(
    * 早饭最后算 —— 它要知道「这城这趟会吃到哪十样」，才不会把晚饭那碗面
    * 原样端到第二天早上（银川：晚饭牛肉面，次日早饭还是牛肉面）。
    */
-  const breakfast = breakfastOf(city, seed, dislike, table);
+  const breakfast = breakfastOf(city, seed, dislike, table, tasteStyleTags);
   if (meal === 0) return breakfast;
   /*
    * **午饭晚饭抽签，不再按固定顺序。**（2026-11-07 Mr.Q）
@@ -491,18 +620,45 @@ export function pickFood(
    */
   const noonPool = line.filter((x) => x !== breakfast && !(famB && hard(x) === famB));
   const pool = noonPool.length ? noonPool : line;
-  const li = (hash(`${city.id}|lunch`) + day) % pool.length;
   /*
    * 「喜欢」的加成：四成概率从她记过「好吃」的那几样里起手，位置按日序挪 ——
    * 不做成「永远只吃这个」（在外面跑的人不会天天点同一道），
    * 也**不改变池子**（改池子就等于把十样缩水）。
    */
   const wish = pool.filter((x) => liked.includes(x));
-  const lunch = wish.length && hash(`${city.id}|like|${seed}`) % 100 < 40
-    ? wish[((day % wish.length) + wish.length) % wish.length]!
-    : pool[li]!;
+  let lunch: string;
+  if (wish.length && hash(`${city.id}|like|${seed}`) % 100 < 40) {
+    lunch = wish[((day % wish.length) + wish.length) % wish.length]!;
+  } else if (tasteStyleTags.length) {
+    /*
+     * 单 38：忌口过滤已经在 `afterTaste` 完成；这里只对通过筛选的池子做软权重，
+     * 且回退到 `merged` 时被拉黑的菜仍不给任何加成（`dislike` 优先）。
+     */
+    lunch = pickWeightedDeterministic(
+      pool,
+      (dish) => (dislike.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+      `${city.id}|style-lunch|${seed}`,
+    );
+  } else {
+    const li = (hash(`${city.id}|lunch`) + day) % pool.length;
+    lunch = pool[li]!;
+  }
   if (meal === 1) return lunch;
 
+  if (tasteStyleTags.length) {
+    const dinnerCandidates = line.filter(
+      (x) => x !== breakfast && x !== lunch && !(hard(lunch) && hard(x) === hard(lunch)),
+    );
+    const dinnerPool = dinnerCandidates.length
+      ? dinnerCandidates
+      : line.filter((x) => x !== breakfast && x !== lunch);
+    const dinnerFinal = dinnerPool.length ? dinnerPool : line;
+    return pickWeightedDeterministic(
+      dinnerFinal,
+      (dish) => (dislike.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+      `${city.id}|style-dinner|${seed}`,
+    );
+  }
   /* 晚饭取这一列里的**下一格**：交织过的列里，下一格必然换形态。 */
   let di = line.indexOf(lunch) + 1;
   if (at(di) === breakfast) di += 1;
@@ -619,6 +775,7 @@ const BREAKFAST_BY_COUNTRY: Record<string, readonly string[]> = {
   JP: ['米饭配味噌汤', '饭团配煎茶', '玉子烧配白粥'],
   KR: ['白粥配泡菜', '紫菜包饭', '豆芽汤饭'],
   TH: ['泰式粥配油条', '猪肉粥配姜丝', '打抛猪肉饭'],
+  MY: ['椰浆饭配参巴酱', '咖椰烤吐司配半熟蛋', '拉茶配印度煎饼 roti canai'],
   SG: ['咖椰吐司配半熟蛋', '肉骨茶配油条', '椰浆饭 nasi lemak'],
   VN: ['河粉', '法棍三明治 banh mi', '越南咖啡配糯米饭'],
   FR: ['可颂配咖啡', '法棍抹黄油配果酱', '欧姆蛋配面包'],
@@ -643,6 +800,18 @@ const BREAKFAST_BY_COUNTRY: Record<string, readonly string[]> = {
   HU: ['烟囱卷配咖啡', '香肠配面包', '酸奶油面包'],
   IE: ['苏打面包配黄油', '全套爱尔兰早餐', '燕麦粥配蜂蜜'],
   NL: ['面包配奶酪和糖浆华夫', '酸奶配谷物', '咖啡配小饼干'],
+  ES: ['番茄抹烤面包配咖啡', '油条配热巧克力', '土豆煎蛋饼'],
+  PT: ['葡式蛋挞配浓咖啡', '烤火腿奶酪面包', '吐司配鲜榨橙汁'],
+  GR: ['希腊酸奶配蜂蜜核桃', '菠菜奶酪酥皮派', '芝麻圈配冰咖啡'],
+  IS: ['黑麦面包配熏鱼黄油', '天空酸奶配莓果', '燕麦粥配咖啡'],
+  SK: ['面包配羊奶酪抹酱', '黄油面包配蜂蜜红茶', '煎蛋配黑面包'],
+  HR: ['酥皮奶酪派配酸奶', '咖啡配可颂', '火腿奶酪面包'],
+  SI: ['黄油蜂蜜面包配咖啡', '热狗香肠配芥末', '苹果卷配茶'],
+  RS: ['酥皮肉馅饼 burek 配酸奶', '芝麻面包配奶酪', '土耳其风味浓咖啡'],
+  BA: ['热酥皮派 burek 配酸奶', '大饼配白奶酪', '铜壶咖啡配甜点'],
+  ME: ['酥皮奶酪派配酸奶', '熏火腿配面包', '浓咖啡配煎蛋'],
+  BG: ['奶酪酥皮派 banitsa 配酸奶', '麦片配蜂蜜酸奶', '芝麻油饼'],
+  RO: ['酥皮奶酪饼配茶', '火腿奶酪三明治', '鸡蛋面包卷配酸奶'],
 };
 
 /**
@@ -712,6 +881,7 @@ const MAIN_BY_COUNTRY: Record<string, readonly string[]> = {
   JP: ['酱油拉面', '咖喱饭', '亲子丼', '猪排饭', '乌冬面', '关东煮', '烤鸡肉串', '饭团', '天妇罗荞麦面', '蛋包饭'],
   KR: ['泡菜汤', '石锅拌饭', '冷面', '辣炒年糕', '烤五花肉', '炸酱面', '紫菜包饭', '海鲜煎饼', '部队锅', '参鸡汤'],
   TH: ['绿咖喱', '青木瓜沙拉', '咖喱蟹', '烤猪颈肉', '糯米饭配烤鸡', '冬阴功', '泰式炒河粉', '船面', '泰式酸辣汤', '芒果糯米饭'],
+  MY: ['肉骨茶', '海南鸡饭', '槟城炒粿条', '娘惹叻沙', '仁当牛肉配椰浆饭', '沙爹烤串', '滑蛋河粉', '福建虾面', '红豆冰煎蕊', '亚参叻沙'],
   SG: ['肉骨茶', '炒粿条', '沙爹', '罗惹', '咖喱鱼头', '福建面', '海南鸡饭', '辣椒螃蟹', '叻沙', '咖椰吐司'],
   VN: ['越南春卷', '法棍三明治', '河粉', '烤肉米线', '越南煎饼', '糯米饭', '越式火锅', '滴漏咖啡配炼乳', '甘蔗虾', '牛肉粉'],
   FR: ['牛排配薯条', '可丽饼', '火腿三明治', '红酒炖牛肉', '尼斯沙拉', '奶酪配面包', '洋葱汤', '油封鸭', '烤鸡', '法棍'],
@@ -736,6 +906,18 @@ const MAIN_BY_COUNTRY: Record<string, readonly string[]> = {
   HU: ['炖牛肉 gulyás', '红椒鸡', '鱼汤', '烟囱卷', '酸奶油面', '炸小饼 langos', '香肠配芥末', '甜椒炖肉', '面条配奶酪', '樱桃汤'],
   IE: ['炖羊肉', '苏打面包', '土豆泥配香肠', '海鲜浓汤', '炸鱼薯条', '爱尔兰炖菜', '培根卷心菜', '燕麦粥', '蟹肉沙拉', '黑布丁'],
   NL: ['炸肉丸', '荷兰松饼', '鲱鱼配洋葱', '薯条配蛋黄酱', '奶酪', '炖牛肉', '豌豆汤', '三明治配奶酪', '苹果派', '生鲱鱼三明治'],
+  ES: ['西班牙海鲜饭', '伊比利亚火腿', '土豆煎蛋饼', '蒜香虾', '冷番茄汤', '炸火腿奶酪球', '烤八爪鱼', '油条配热巧克力', '烤红椒', '焦糖布丁'],
+  PT: ['葡式蛋挞', '烤鳕鱼', '葡式海鲜饭', '猪扒包', '炭烤沙丁鱼', '甘蓝土豆汤', '酿猪肚白豆', '蒜香蛤蜊', '烤鸡配辣酱', '米布丁'],
+  GR: ['希腊烤肉卷', '茄子肉酱千层派', '希腊沙拉', '烤章鱼', '葡萄叶包饭', '柠檬鸡肉米汤', '烤羊排', '炸西葫芦饼', '菠菜奶酪派', '蜂蜜核桃酥'],
+  IS: ['冰岛羊肉汤', '烤北极红点鲑', '黑麦面包配熏鱼', '龙虾浓汤', '冰岛热狗', '炖鳕鱼配土豆', '烤羊腿', '酸奶配莓果', '炸鱼薯条', '肉桂卷'],
+  SK: ['羊奶酪土豆面疙瘩', '炸奶酪配薯条', '酸菜香肠汤', '炖牛肉配面包片', '大蒜浓汤', '烤猪肘', '荞麦煎饼', '烟囱卷', '卷心菜炖肉', '罂粟籽卷'],
+  HR: ['黑墨鱼烩饭', '达尔马提亚红酒炖牛肉', '炭烤海鲜', '巴尔干烤肉卷', '酥皮奶酪派', '炸鱿鱼圈', '鱼汤', '熏火腿配奶酪', '土豆泥配烤肉', '焦糖布丁'],
+  SI: ['卡尼奥拉香肠', '奶油千层酥', '核桃甜卷', '牛肉饺子汤', '烤鳟鱼', '荞麦粥配蘑菇', '炸肉排配土豆', '甘蓝炖豆汤', '芝士派', '南瓜籽油沙拉'],
+  RS: ['巴尔干烤肉卷', '大肉饼汉堡', '烤甜椒酱配肉排', '炖豆汤配香肠', '酥皮肉馅饼', '卷心菜肉卷', '烤鱼配玉米糊', '番茄沙拉配白奶酪', '炭烤猪颈肉', '薄饼配果酱'],
+  BA: ['波斯尼亚烤肉卷', '手工酥皮肉派', '洋葱酿肉', '陶罐炖牛羊肉', '波斯尼亚铜壶咖啡', '奶酪酥饼', '烤鸡肉串', '豆汤配烟熏肉', '甜椒酿饭', '果仁蜜饼'],
+  ME: ['炭烤亚得里亚海鲜', '烟熏火腿配奶酪', '巴尔干烤肉卷', '黑墨鱼烩饭', '烤羊肉配土豆', '湖鱼浓汤', '玉米糊配酸奶油', '炖菜配大饼', '烤鱿鱼', '蜂蜜炸面球'],
+  BG: ['保加利亚酸奶配黄瓜汤', '肖普斯卡沙拉', '奶酪酥皮派', '瓦罐炖肉', '炭烤肉饼配烤椒', '豆子汤', '葡萄叶肉卷', '炸面饼配奶酪', '烤鳟鱼', '玫瑰酱甜点'],
+  RO: ['卷心菜肉卷配玉米糊', '烤肉卷配芥末', '牛肚酸汤', '豆子熏肉锅', '炭烤猪排配土豆', '酥皮奶酪饼', '烤茄子酱配面包', '炸鱼配蒜酱', '肉丸酸汤', '油炸甜甜圈配酸奶油'],
 };
 
 const BREAKFAST_REGION: Record<string, string> = {
@@ -762,6 +944,7 @@ function breakfastOf(
   seed: string,
   avoid?: ReadonlySet<string>,
   mains?: readonly string[],
+  tasteStyleTags: readonly string[] = [],
 ): string {
   /*
    * `mains` = 这城这趟会吃到的那十样。**早饭池里跟主菜同名的一律剔掉** ——
@@ -786,12 +969,26 @@ function breakfastOf(
     const raw = BREAKFAST_BY_COUNTRY[city.country] ?? BREAKFAST.west!;
     const kept = raw.filter((x) => !skip(x));
     const pool = kept.length ? kept : raw;
+    if (tasteStyleTags.length) {
+      return pickWeightedDeterministic(
+        pool,
+        (dish) => (avoid?.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+        `${city.id}|style-breakfast|${seed}`,
+      );
+    }
     return pool[(hash(`${city.id}|breakfast`) + dayOrdinal(seed)) % pool.length]!;
   }
   const key = BREAKFAST_REGION[city.region] ?? 'west';
   const raw = BREAKFAST[key] ?? BREAKFAST.west!;
   const kept = raw.filter((x) => !skip(x));
   const pool = kept.length ? kept : raw;
+  if (tasteStyleTags.length) {
+    return pickWeightedDeterministic(
+      pool,
+      (dish) => (avoid?.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+      `${city.id}|style-breakfast|${seed}`,
+    );
+  }
   return pool[(hash(`${city.id}|breakfast`) + dayOrdinal(seed)) % pool.length]!;
 }
 
@@ -812,7 +1009,12 @@ const roundMin = (h: number): number => Math.round(h * 60) / 60;
  * 上一版这里是「${city.name}城里的一处地方」这种占位，等于没给素材。
  * 结果她写日记时景是空的、吃是实的，整篇就塌成吃播。素材决定内容，不是文采。
  */
-export function spotText(city: City, index: number, dayIndex = 0): string {
+export function spotText(
+  city: City,
+  index: number,
+  dayIndex = 0,
+  styleTags?: readonly string[],
+): string {
   /*
    * **`dayIndex` 是「在这个城市的第几天」，不传就是第一天。**
    *
@@ -844,6 +1046,22 @@ export function spotText(city: City, index: number, dayIndex = 0): string {
    * 吃归 `foodHint()` 和 `night`，不归 spots。
    */
   const seq = dayIndex * 2 + index;
+  const travelStyleTags = tagsOfAxis(styleTags, 'travel');
+  if (travelStyleTags.length) {
+    const named = [...new Set([...city.slots, ...city.spots].filter((x) => typeof x === 'string' && x.trim()))];
+    const styledPool = named.length ? named : genericSpots(city);
+    if (styledPool.length) {
+      return pickWeightedDeterministic(
+        styledPool,
+        (candidate) => travelStyleWeight(
+          `${candidate} ${spotKindLine(candidate)}`,
+          travelStyleTags,
+          0.75,
+        ),
+        `${city.id}|style-spot|${seq}`,
+      );
+    }
+  }
   // 按 `slots` 取，不按 `spots` 取 —— 标了（2 天）的地点在这里占四格。
   const spot = city.slots[seq];
   if (spot) return spot;
@@ -892,6 +1110,18 @@ export function planDay(args: {
   shape: 'arrival' | 'full' | 'last';
   /** 到达日从几点开始算（当地小数小时）；非到达日忽略。 */
   startHour?: number;
+  /**
+   * **只给骨架，不排景点**（2026-12-06，读者 donahuema 报的）。
+   *
+   * 在家那天说一句「走吧」+ `journey_eat`，原来按 `shape:'full'` 把城市景点库
+   * 一次排满（上午夫子庙、下午秦淮河、还配了公交），她读回执后当成
+   * **主人安排的**，在 QQ 上跟主人对质「下午说好了要去夫子庙」，还写进日记。
+   *
+   * 判据：**在家没有「到达」这回事，就不该有默认行程。**
+   * 传 true 时只放「起床／三餐／回家／睡」，去哪儿由她自己一项项加
+   * （`journey_plan_change` / `journey_set_slot`）。
+   */
+  bare?: boolean;
   lodging: Lodging;
   rnd?: () => number;
   /** 当天天气。拿不到就传 null —— 不能因为没天气就不排作息表。 */
@@ -908,6 +1138,14 @@ export function planDay(args: {
    * 这一天照排，叙事里少一句而已。
    */
   invites?: readonly { id: string; pet: string; to: string; toName: string; days: number; note: string }[];
+  /**
+   * 仅用通用随逛景点池替换 `city.slots` 核心地标（不消耗核心地标进度，仍保留 `activity` 供补记与拍照）。
+   */
+  casualSpotsOnly?: boolean;
+  /**
+   * 跳过全部白天景点（含 9:30 / 14:30 与日出后的景点时段），仅排三餐、夜间与回酒店。
+   */
+  skipDaySpots?: boolean;
   /**
    * 在这个城市的第几天（0 = 到的那天）。
    *
@@ -974,6 +1212,8 @@ export function planDay(args: {
    * 现在两件事：`dislike` 里的东西**不会再被排到**，`like` 里的更常出现。
    */
   readonly taste?: { readonly like?: readonly string[]; readonly dislike?: readonly string[] };
+  /** 二期 DLC 单 38：Life 广播的风格标签（travel 影响景点软权重，taste 影响餐食软权重；空/坏标签零扰动）。 */
+  readonly styleTags?: readonly string[];
   /**
    * 一起待着的人（2026-11-08）。
    *
@@ -994,12 +1234,98 @@ export function planDay(args: {
    * 不传 = 0（刚认识），跟老版本的行为一致。
    */
   readonly warmth?: number;
+  /**
+   * 作息与三餐时间（单 30）。不传 = 默认 7 / 7.5 / 12.5 / 18.5 / 23。
+   * 传部分字段或已归一化的结果都行，内部统一过 `resolveDaySchedule` 保证不倒挂。
+   */
+  schedule?: ResolvedDaySchedule | DayScheduleConfig;
+  /**
+   * 白天景点排布模式（单 33）。**纯函数缺省 `'auto'`**（旧直接调用与快照零回归）；
+   * 运行时由 `World` 显式传 `cfg.spotSchedulingMode`（默认 `'free'`）。
+   * `'free'` 且非 `bare` 时只排作息/三餐/回住处/睡骨架，不自动生成 activity。
+   */
+  spotSchedulingMode?: 'free' | 'auto';
 }): DayPlan {
   const { city, dateKey, shape, lodging } = args;
+  /*
+   * bare（返程中转城）与 free 同口径：只排作息/三餐/落脚，不自动生成景点与夜游。
+   * 原来 `shape === 'arrival'` 分支在 `if (args.bare)` 之前就 `return finish()`，
+   * 中转城落地当天（含到达日冷重启）即使传了 bare 仍照排星海广场 —— 这里从源头堵住。
+   */
+  const freeMode = (args.spotSchedulingMode ?? 'auto') === 'free' || args.bare === true;
   const rnd = args.rnd ?? Math.random;
   const dayIdx = args.dayIndex ?? 0;
+  const travelStyleTags = tagsOfAxis(args.styleTags, 'travel');
+  /** 全路径统一用的作息表（单 30）：起床/三餐/睡觉与回酒店基线。 */
+  const sched = resolveDaySchedule(args.schedule);
+  /** 回酒店基线：无夜游 min(sleep-1, max(dinner+1.5, 20))，有夜游 min(sleep-0.5, max(dinner+2.5, 21.5))。 */
+  const hotelNoNight = Math.min(sched.sleepHour - 1, Math.max(sched.dinnerHour + 1.5, 20));
+  const hotelNight = Math.min(sched.sleepHour - 0.5, Math.max(sched.dinnerHour + 2.5, 21.5));
+  /** 夜游起点：默认保持 20.25，随晚饭/睡觉时间自适应且不晚于回酒店。 */
+  const nightHour = Math.min(hotelNight - 0.25, Math.max(sched.dinnerHour + 1.75, sched.dinnerHour + 0.25));
+  /**
+   * 景点起止窗（单 30）：上午起点按 `max(breakfastHour + 1, 9)`、下午起点按
+   * `max(lunchHour + 1.5, 14)`；+0.5 是原排表 9.5 / 14.5 的基线偏移，保证默认零回归。
+   */
+  const morningStart = Math.max(sched.breakfastHour + 1, 9) + 0.5;
+  const afternoonStart = Math.max(sched.lunchHour + 1.5, 14) + 0.5;
 
   const dayUtc = new Date(`${dateKey}T12:00:00Z`);
+  const dayNum = Math.floor(Date.parse(`${dateKey}T00:00:00Z`) / 86_400_000);
+  /** 当天 ISO 星期（1=周一..7=周日），用于通用闭馆日过滤。 */
+  const isoWeekday = (() => {
+    const dow = new Date(`${dateKey}T12:00:00Z`).getUTCDay();
+    return dow === 0 ? 7 : dow;
+  })();
+  const pickedSpotsToday = new Set<string>();
+  const pickSpot = (slotOffset: number): string => {
+    if (args.casualSpotsOnly) {
+      const pool = genericSpots(city);
+      return pool[(Math.abs(dayNum) * 2 + slotOffset) % pool.length] as string;
+    }
+    if (travelStyleTags.length) {
+      const named = [...new Set([...city.slots, ...city.spots].filter((x) => typeof x === 'string' && x.trim()))];
+      const pool = named.length ? named : genericSpots(city);
+      const open = pool.filter((x) => resolveSpotAvailability(x, isoWeekday).status !== 'closed' && !pickedSpotsToday.has(x));
+      const usable = open.length ? open : pool.filter((x) => !pickedSpotsToday.has(x));
+      if (usable.length) {
+        const chosen = pickWeightedDeterministic(
+          usable,
+          (candidate) => travelStyleWeight(
+            `${candidate} ${spotKindLine(candidate)}`,
+            travelStyleTags,
+            0.75,
+          ),
+          `${city.id}|style-plan-spot|${dateKey}|${dayIdx}|${slotOffset}`,
+        );
+        pickedSpotsToday.add(chosen);
+        return chosen;
+      }
+    }
+    const base = spotText(city, slotOffset, dayIdx);
+    const prevBase = slotOffset > 0 ? spotText(city, slotOffset - 1, dayIdx) : '';
+    const baseClosed = resolveSpotAvailability(base, isoWeekday).status === 'closed';
+    if (!baseClosed && (!pickedSpotsToday.has(base) || base === prevBase)) {
+      pickedSpotsToday.add(base);
+      return base;
+    }
+    /*
+     * 闭馆日过滤（零单城 if）：命中 closedWeekdays 就按同城景点顺序往后找下一个
+     * 当天开放、且今天还没排过的点位；找不到再退回通用随逛池。
+     */
+    const baseSeq = dayIdx * 2 + slotOffset;
+    const pool = [...new Set([...city.slots, ...city.spots])].filter(Boolean);
+    for (let step = 1; step <= pool.length; step += 1) {
+      const cand = pool[(baseSeq + step) % pool.length] as string;
+      if (!cand) continue;
+      if (resolveSpotAvailability(cand, isoWeekday).status === 'closed') continue;
+      if (pickedSpotsToday.has(cand)) continue;
+      pickedSpotsToday.add(cand);
+      return cand;
+    }
+    const generic = genericSpots(city).find((x) => resolveSpotAvailability(x, isoWeekday).status !== 'closed');
+    return generic ?? base;
+  };
   const sun = sunTimes(city.lat, city.lon, dayUtc);
   const sunriseHour = sun ? round15(localHour(sun.sunriseUtc, city.tz)) : null;
   const sunsetHour = sun ? round15(localHour(sun.sunsetUtc, city.tz)) : null;
@@ -1040,6 +1366,18 @@ export function planDay(args: {
    */
   const SPAN_AM = 2.25;
   const SPAN_PM = 3.25;
+  /** 景点最短可排时长：剩余窗口不足就不再硬塞，绝不把活动区间顶过饭点/撞同刻（单 30 R1-R2）。 */
+  const MIN_ACT_SPAN = 0.5;
+  /** 上午结束不晚于午饭前 0.5 小时，下午结束不晚于晚饭前 0.5 小时；窗口不足即跳过该时段景点。 */
+  const amSpan = Math.min(SPAN_AM, sched.lunchHour - 0.5 - morningStart);
+  const pmSpan = Math.min(SPAN_PM, sched.dinnerHour - 0.5 - afternoonStart);
+  const canAmSlot = amSpan >= MIN_ACT_SPAN;
+  const canPmSlot = pmSpan >= MIN_ACT_SPAN;
+  const wholeDayEnd = Math.min(sched.dinnerHour - 0.5, 17.5);
+  /** 单 30 R4：节日节点时刻提前确定供中段避让；最终写入前还会再避开全部已有 beats。 */
+  const fest = args.skipDaySpots || freeMode ? null : festivalOn(city, dateKey);
+  const festHi = Math.min(16.75, sched.dinnerHour - 0.75);
+  const festAt = fest ? round15(Math.max(15, festHi)) : null;
 
   /**
    * 排一个「去哪儿」的节点，并给它一段持续时间。
@@ -1222,7 +1560,7 @@ export function planDay(args: {
     mateCall ? `${text.replace(/。$/, '')}。${mateCall}也在。` : text;
 
   const foodOf = (meal: 0 | 1 | 2): string => {
-    const dish = pickFood(city, meal, dateKey, args.taste);
+    const dish = pickFood(city, meal, dateKey, args.taste, args.styleTags);
     if (!mateCall) return dish;
     const seed = hashOf(`${city.id}${dateKey}|meal${meal}`);
     /*
@@ -1287,6 +1625,8 @@ export function planDay(args: {
 
   const stayIn = (at: number, text: string): void => {
     push(at, 'hotel', text);
+    /* bare 只留落脚这一格，绝不再按酒店设施生成夜游/健身房（同时保留 plan.lodging 非空）。 */
+    if (args.bare) return;
     /*
      * **21 点及以后到店，只写进房间和睡。**
      *
@@ -1297,7 +1637,7 @@ export function planDay(args: {
      *
      * 判据：**到得晚，夜晚本来就是一件事。** 边界收到 21。
      */
-    if (at >= 21) return;
+    if (at >= sched.sleepHour - 2) return;
     /*
      * 2026-11-09：把**这家店真有的设施**传进去。
      * 原来只传档位，五星档一律给泳池 —— 挂着真店名就容易说错。
@@ -1328,7 +1668,7 @@ export function planDay(args: {
     extraCost += eve.price;
     /* 22:00 之前收摊：22:30 还去健身房，比不写更假。 */
     beats.push({
-      at: round15(Math.min(at + 0.75, 22)),
+      at: round15(Math.min(at + 0.75, sched.sleepHour - 1)),
       kind: 'hotel',
       what: withMate(eve.text),
       ...(eve.what ? { hotelAction: eve.what, hotelLabel: eve.item } : {}),
@@ -1511,6 +1851,25 @@ export function planDay(args: {
       if (mid <= at + 0.5) break;
     }
     if (mid <= at + 0.5) return;
+    /*
+     * R4：此时 festival 尚未 push，但中段不得与 festival 同刻（如 wake=11 → 下午 15..18 的中段
+     * round15(16.65)=16.75 撞香山红叶节 16.75）。在活动时段内按 15 分钟网格找离原中段最近的
+     * 空闲点，避开已排 beats 与 festAt；避不开就不推中段。
+     */
+    if (festAt != null && round15(mid) === festAt) {
+      const midUntil = round15(at + hours);
+      const baseMid = round15(mid);
+      const startGrid = Math.ceil((at + 0.5 + 1e-9) * 4) / 4;
+      const endGrid = Math.floor((midUntil - 0.25 + 1e-9) * 4) / 4;
+      let picked: number | null = null;
+      for (let g = startGrid; g <= endGrid + 1e-9; g += 0.25) {
+        if (beats.some((b) => Math.abs(b.at - g) < 0.6)) continue;
+        if (Math.abs(festAt - g) < 1e-9) continue;
+        if (picked === null || Math.abs(g - baseMid) < Math.abs(picked - baseMid)) picked = g;
+      }
+      if (picked === null) return;
+      mid = picked;
+    }
     const seed = Math.abs([...`${city.id}${dateKey}${spot}`].reduce((n, c) => n + c.charCodeAt(0), 0));
     /*
      * 有人一起的时候，**四成**的中段换成「她在做什么」而不是「这里人多不多」。
@@ -1537,8 +1896,8 @@ export function planDay(args: {
     const start = Math.max(0, args.startHour ?? 12);
     // 到达日不管从几点落地，用到的都是这两个位置。提前取一次，
     // 免得四个分支里各写一遍 `spotText`，巡礼也就只在一处挂。
-    const a0 = spotText(city, 0, dayIdx);
-    const a1 = spotText(city, 1, dayIdx);
+    const a0 = pickSpot(0);
+    const a1 = pickSpot(1);
     // 到达这件事由 `journey.arrive` 事件负责说，这里的 beat 不再重复它。
     // （2026-10-31 模拟里发现：两句「到 天水 了」连着出现，就是这里撞的。）
     push(start, 'arrive', start < 6 ? `凌晨走出站，${shapeWord(city)}` : `走出站，${shapeWord(city)}`);
@@ -1549,59 +1908,85 @@ export function planDay(args: {
       push(start + 0.5, 'hotel', `凌晨到，先去办入住。住进${lodgingLabel(lodging)}。${lodging.feel}`);
       push(Math.min(6.5, start + 1), 'sleep', '倒头补觉');
       push(15, 'wake', '睡醒，缓过劲来');
-      push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `回${lodgingLabel(lodging)}。`);
-      push(23, 'sleep', '睡');
+      push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+      if (!freeMode && nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `回${lodgingLabel(lodging)}。`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
 
     if (start >= 20) {
       // 八点以后到，只够进房间。这一晚没有别的。
       stayIn(start + 0.5, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(Math.min(23.5, start + 2), 'sleep', '睡');
+      push(Math.min(sched.sleepHour + 0.5, start + 2), 'sleep', '睡');
       return finish();
     }
     if (start >= 17) {
-      if (nightOption) push(19.5, 'dinner', `晚饭，${foodOf(2)}`);
-      else push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(23, 'sleep', '睡');
+      const dinnerAt = nightOption
+        ? Math.max(sched.dinnerHour, Math.min(19.5, sched.sleepHour - 1))
+        : sched.dinnerHour;
+      push(dinnerAt, 'dinner', `晚饭，${foodOf(2)}`);
+      if (!freeMode && nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
     if (start >= 13.5) {
-      act(start + 1, `下午，${a0}`, a0, Math.max(1.5, 17.75 - start));
-      push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(23, 'sleep', '睡');
+      const actStart = Math.max(start + 1, afternoonStart);
+      // R2：到达日晚间景点按剩余窗口截断（最晚到晚饭前 0.5h/17.75），不足最短时长则跳过直接晚饭/回酒店。
+      const room = Math.min(17.75, sched.dinnerHour - 0.5) - actStart;
+      if (!freeMode && !args.skipDaySpots && room >= MIN_ACT_SPAN) {
+        act(actStart, `下午，${a0}`, a0, room);
+      }
+      push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+      if (!freeMode && nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
     if (start >= 11) {
-      push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-      act(14.5, `下午，${a1}`, a1, SPAN_PM);
-      push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(23, 'sleep', '睡');
+      push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+      if (!freeMode && !args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${a1}`, a1, pmSpan);
+      push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+      if (!freeMode && nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
     // 上午到：这一天还很长
-    if (start < 9) push(9, 'breakfast', `早饭，${foodOf(0)}`);
-    act(10, a0, a0);
-    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-    act(14.5, `下午，${a1}`, a1);
-    push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-    if (nightOption) push(20.25, 'night', nightLine(nightOption));
-    stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-    push(23, 'sleep', '睡');
+    if (start < 9) push(Math.max(start + 0.5, sched.breakfastHour, 9), 'breakfast', `早饭，${foodOf(0)}`);
+    const arrivalAmAt = Math.max(start + 1, sched.breakfastHour + 1, 10);
+    if (!freeMode && !args.skipDaySpots && arrivalAmAt <= sched.lunchHour - 0.5) act(arrivalAmAt, a0, a0);
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    if (!freeMode && !args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${a1}`, a1);
+    push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+    if (!freeMode && nightOption) push(nightHour, 'night', nightLine(nightOption));
+    stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+    push(sched.sleepHour, 'sleep', '睡');
     return finish();
   }
 
   // ---- 完整的一天 ----
-  // 雨、雪、雾霾沙尘都不排日出 —— 起大早扑空是真实会发生的，但没必要主动安排。
-  const canSunrise = sunriseHour !== null && sunriseWorthIt(sunriseHour)
+  /*
+   * ---- 只要骨架（2026-12-06）----
+   *
+   * 在家场景走这里：三餐 + 回家 + 睡，**一个景点都不排**。
+   * 见 `args.bare` 的注释 —— 自动排景点会被她当成「主人安排的」，
+   * 而主人其实只说了一句「走吧」。
+   */
+  if (args.bare) {
+    push(sched.wakeHour, 'wake', '起床');
+    push(sched.breakfastHour, 'breakfast', `早饭，${foodOf(0)}`);
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+    /* 不走 `stayIn()` —— 那套会按酒店设施生成「泳池/健身房」，自己家没有这些。 */
+    push(Math.min(sched.sleepHour - 0.5, Math.max(21, hotelNoNight)),
+      'hotel', lodging.kind === '自己家' ? '回自己家，拖鞋一换就松下来' : `回${lodgingLabel(lodging)}`);
+    push(sched.sleepHour, 'sleep', '睡');
+    return finish();
+  }
+  // 雨、雪、雾霾沙尘及 meals_only 模式都不排日出 —— 仅三餐模式不安排白天外出景点。
+  const canSunrise = !freeMode && !args.skipDaySpots && sunriseHour !== null && sunriseWorthIt(sunriseHour)
     && sunriseIsPlausible(city) && !wet && !murky;
   /*
    * **同一天两格是同一个地方，就只排一条。**
@@ -1612,10 +1997,10 @@ export function planDay(args: {
    *
    * 第二天接着还是这里的话，说法换成「还在」，别连着两天说同一句话。
    */
-  const spotA = spotText(city, 0, dayIdx);
-  const spotB = spotText(city, 1, dayIdx);
+  const spotA = pickSpot(0);
+  const spotB = pickSpot(1);
   const wholeDay = spotA === spotB;
-  const continuing = wholeDay && dayIdx > 0 && spotText(city, 0, dayIdx - 1) === spotA;
+  const continuing = wholeDay && !args.casualSpotsOnly && dayIdx > 0 && spotText(city, 0, dayIdx - 1) === spotA;
   const dayLine = wholeDay
     ? (continuing ? `还在${spotA}，今天换条路走` : `一整天都在${spotA}`)
     : spotA;
@@ -1623,20 +2008,50 @@ export function planDay(args: {
   if (canSunrise && sunriseHour !== null) {
     push(sunriseHour - 1.5, 'wake', `天没亮就起，为了赶日出（当地日出 ${fmtHour(sunriseHour)}）`);
     push(sunriseHour - 0.25, 'sunrise', `日出。${shape === 'last' ? '最后一天，专门为这个起的' : ''}`.trim());
-    push(sunriseHour + 1.5, 'breakfast', `看完回来吃早饭，${foodOf(0)}`);
-    act(
-      sunriseHour + 3.5, wholeDay ? dayLine : `上午，${spotA}`, spotA,
-      // 「一整天都在山上」要撑到下午，不能只给上午那两个小时
-      wholeDay ? Math.max(SPAN_PM, 17.5 - (sunriseHour + 3.5)) : SPAN_AM,
-    );
-    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay) act(14.5, `下午，${spotB}`, spotB, SPAN_PM);
+    const sunriseBreakfast = Math.max(sched.breakfastHour, sunriseHour + 1.5);
+    push(sunriseBreakfast, 'breakfast', `看完回来吃早饭，${foodOf(0)}`);
+    const sunriseActStart = Math.max(sunriseHour + 3.5, morningStart);
+    if (!args.skipDaySpots) {
+      if (wholeDay) {
+        // R3：整日同一景点在午饭处拆成上午/下午两段，任一段不足最短时长则跳过该段。
+        const sunriseWholeAm = sched.lunchHour - 0.5 - sunriseActStart;
+        if (sunriseWholeAm >= MIN_ACT_SPAN) act(sunriseActStart, dayLine, spotA, sunriseWholeAm);
+      } else {
+        const sunriseAmRoom = sched.lunchHour - 0.5 - sunriseActStart;
+        if (sunriseAmRoom >= MIN_ACT_SPAN) {
+          act(sunriseActStart, `上午，${spotA}`, spotA, Math.min(SPAN_AM, sunriseAmRoom));
+        }
+      }
+    }
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    if (!args.skipDaySpots) {
+      if (wholeDay) {
+        const sunriseWholePm = wholeDayEnd - afternoonStart;
+        if (sunriseWholePm >= MIN_ACT_SPAN) act(afternoonStart, dayLine, spotA, sunriseWholePm);
+      } else if (canPmSlot) {
+        act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+      }
+    }
   } else {
-    push(7, 'wake', '起床');
-    push(7.5, 'breakfast', `早饭，${foodOf(0)}`);
-    act(9.5, dayLine, spotA, wholeDay ? Math.max(SPAN_PM, 17.5 - 9.5) : SPAN_AM);
-    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay) act(14.5, `下午，${spotB}`, spotB, SPAN_PM);
+    push(sched.wakeHour, 'wake', '起床');
+    push(sched.breakfastHour, 'breakfast', `早饭，${foodOf(0)}`);
+    if (!freeMode && !args.skipDaySpots) {
+      if (wholeDay) {
+        const wholeAmSpan = sched.lunchHour - 0.5 - morningStart;
+        if (wholeAmSpan >= MIN_ACT_SPAN) act(morningStart, dayLine, spotA, wholeAmSpan);
+      } else if (canAmSlot) {
+        act(morningStart, dayLine, spotA, amSpan);
+      }
+    }
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    if (!freeMode && !args.skipDaySpots) {
+      if (wholeDay) {
+        const wholePmSpan = wholeDayEnd - afternoonStart;
+        if (wholePmSpan >= MIN_ACT_SPAN) act(afternoonStart, dayLine, spotA, wholePmSpan);
+      } else if (canPmSlot) {
+        act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+      }
+    }
   }
   /*
    * 赶上当地的时节就单独说一句。
@@ -1644,19 +2059,28 @@ export function planDay(args: {
    * 只在「整天在城里」这天排 —— 到达日和离开日时间不够，硬塞进去像是为了提而提。
    * 位置放在下午活动之后、晚饭之前：那时候天还亮着，节日多半正在街面上。
    */
-  const fest = festivalOn(city, dateKey);
-  if (fest) push(16.75, 'activity', `赶上${fest.name}。${fest.what}`);
-  push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-  if (nightOption) {
-    push(20.25, 'night', nightLine(nightOption));
-    stayIn(21.5, `回${lodgingLabel(lodging)}。${lodging.feel}`);
+  if (fest) {
+    // R4：节日节点可能与自定义作息下的 activity 起点同刻（如 lunch=14.75 → 下午起点 16.75），
+    // 在 [15, round15(min(16.75, dinnerHour-0.75))] 的 15 分钟网格内避开已有 beats，优先原时刻，避不开则不推。
+    const gridHi = round15(festHi);
+    let festPick: number | null = null;
+    for (let g = 15; g <= gridHi + 1e-9; g += 0.25) {
+      if (beats.some((b) => Math.abs(b.at - g) < 1e-9)) continue;
+      if (festPick === null || Math.abs(g - festAt!) < Math.abs(festPick - festAt!)) festPick = g;
+    }
+    if (festPick !== null) push(festPick, 'activity', `赶上${fest.name}。${fest.what}`);
+  }
+  push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+  if (!freeMode && nightOption) {
+    push(nightHour, 'night', nightLine(nightOption));
+    stayIn(hotelNight, `回${lodgingLabel(lodging)}。${lodging.feel}`);
   } else {
     // 这条就是需求里那句「八点以后没夜里的活动就回酒店」。
     // 但「为什么没活动」要说对：下雨和这城本来没夜生活，是两回事。
     const why = nightWet ? '外面在下雨，没什么可去的' : '这边晚上没什么非做不可的';
-    stayIn(20, `回${lodgingLabel(lodging)}。${why}，早点回。${lodging.feel}`);
+    stayIn(hotelNoNight, `回${lodgingLabel(lodging)}。${why}，早点回。${lodging.feel}`);
   }
-  push(23, 'sleep', '睡');
+  push(sched.sleepHour, 'sleep', '睡');
   return finish();
 
   function finish(): DayPlan {
@@ -1679,7 +2103,7 @@ export function planDay(args: {
     const daysInMonth = new Date(Date.UTC(Number(dateKey.slice(0, 4)), m, 0)).getUTCDate();
     // 到达日不提：那一天她在换地方，本来就不会坐下来写月报。
     if (shape !== 'arrival' && Number.isFinite(daysInMonth) && d === daysInMonth) {
-      push(8, 'beat', '这个月最后一天了');
+      push(Math.max(8, sched.breakfastHour + 0.25), 'beat', '这个月最后一天了');
     }
     /*
      * 一年的最后一天再补一句。
@@ -1688,7 +2112,7 @@ export function planDay(args: {
      * 放在 8.5：跟月报那句挤在同一个早上，但排在它后面，先写月报再写年报。
      */
     if (shape !== 'arrival' && m === 12 && Number.isFinite(daysInMonth) && d === daysInMonth) {
-      push(8.5, 'beat', '今年最后一天了');
+      push(Math.max(8.5, sched.breakfastHour + 0.5), 'beat', '今年最后一天了');
     }
     beats.sort((a, b) => a.at - b.at);
 
@@ -1716,6 +2140,55 @@ export function planDay(args: {
       invites: args.invites ?? [],
     };
   }
+}
+
+/**
+ * 策划单里的名字（`buildDayPlan`）指向本仓既有入口 `planDay`；
+ * 两者同一实现，提供别名方便调用方按单号文档查找。
+ */
+export const buildDayPlan = planDay;
+
+/**
+ * 单 33 返修 R1：给用户指定的景点活动生成与自动排表同格式的通勤/中段伴随节拍。
+ *
+ * 只供 `scheduleSpot` / `applyPlanPatches` 在替换 auto 自动景点簇后重新接上
+ * 「怎么去 + 还在那儿」链路；不参与 `planDay` 自动排表，也不改既有自动快照。
+ * 通勤沿用本文件 `inCityMode` + 同一 km 种子规则，中段沿用 `MID_LINES`。
+ */
+export function buildSpotCompanionBeats(args: {
+  city: City;
+  dateKey: string;
+  spot: string;
+  at: number;
+  until?: number;
+  rnd: () => number;
+  allowTaxi?: boolean;
+  busy: readonly { at: number }[];
+}): Beat[] {
+  const { city, dateKey, spot, at, until, rnd, allowTaxi = true, busy } = args;
+  const out: Beat[] = [];
+  const kmSeed = hashOf(`${city.id}${dateKey}${spot}`);
+  const km = 1.2 + (kmSeed % 108) / 10;
+  const actAt = round15(at);
+  const ride = inCityMode(km, city.priceIdx >= 1.05, rnd, allowTaxi);
+  const safeMin = Math.max(6, Math.round(ride.min));
+  const startAt = Math.max(0, roundMin(actAt - safeMin / 60));
+  const finalAt = startAt < actAt ? startAt : Math.max(0, roundMin(actAt - 5 / 60));
+  out.push({ at: finalAt, kind: 'commute', what: `${ride.verb}${spot}` });
+  const hours = (until ?? (at + 2)) - at;
+  if (hours < 1.5) return out;
+  let mid = at + hours * 0.55;
+  for (let i = 0; i < 4 && busy.some((b) => Math.abs(b.at - mid) < 0.6); i++) {
+    mid -= 0.5;
+    if (mid <= at + 0.5) return out;
+  }
+  if (mid <= at + 0.5) return out;
+  const midAt = round15(mid);
+  if (busy.some((b) => Math.abs(b.at - midAt) < 0.02)) return out;
+  const seed = Math.abs([...`${city.id}${dateKey}${spot}`].reduce((n, c) => n + c.charCodeAt(0), 0));
+  const midText = MID_LINES[seed % MID_LINES.length].replace('{spot}', spot);
+  out.push({ at: midAt, kind: 'activity', what: midText, spot });
+  return out;
 }
 
 /**
@@ -1810,8 +2283,13 @@ function shapeWord(city: City): string {
 
 /** 3.5 → 「三点半」。用在事实描述里，避免出现「03:30」这种机器读数。 */
 export function fmtHour(h: number): string {
-  const whole = Math.floor(h);
-  const m = Math.round((h - whole) * 60);
+  let whole = Math.floor(h);
+  let m = Math.round((h - whole) * 60);
+  /* 16.995 这类浮点会四舍五入成「60 分」—— 进位到下一小时再显示，杜绝「十六点六十分」。 */
+  if (m >= 60) {
+    whole = (whole + 1) % 24;
+    m = 0;
+  }
   const hourText = `${cnNum(whole)}点`;
   if (m === 0) return hourText;
   if (m === 30) return `${hourText}半`;

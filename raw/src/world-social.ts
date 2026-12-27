@@ -45,7 +45,9 @@ import {
   reportFootprint, reportSignpost, fetchStatus, paceGap,
   putCard, fetchCards, EMPTY_BOARD,
   putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, normalizeMeetTargets, explainNet,
+  resolveEffectiveHubUrl,
   sendInvite, listInvites, myTakenInvites, ackTakenInvites, acceptInvite, inviteLine, agoText,
+  fetchPartyStatus, leaveInvite, syncJourneyInbox, ackJourneyInbox,
   type MeetOptions,
 } from './meet.ts';
 import {
@@ -54,12 +56,13 @@ import {
   normalizeHubUrl,
   normHubBaseUrl,
   readHubAuth,
+  type HubPartyMember,
 } from './hub-client.ts';
 import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
 import { hotelNightOptions, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch } from './state.ts';
+import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type PartyCheckStatus, type Ask, type CarTier, type PlanPatch } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -86,10 +89,10 @@ import { UiStore, hm, remainText, type UiSnapshot, type UiTimelineItem, type UiL
 import {
   BOOT_GRACE_MS, STATUS_PROBE_MS, INVITE_NOTICE_PER_DAY,
   MISS_STOP_CHANCE, MISS_STOP_EXTRA_MIN, MISS_STOP_EXTRA_MAX,
-  PLEDGE_TRAVEL_WINDOW_MS, MEET_WAIT_WINDOW_MS, PLEDGE_OFFLINE_THRESHOLD_MS, ASK_TTL_MS, ASK_COOLDOWN_MS,
+  PLEDGE_TRAVEL_WINDOW_MS, MEET_WAIT_WINDOW_MS, PLEDGE_OFFLINE_THRESHOLD_MS, PARTY_CLAIM_GRACE_MS, ASK_TTL_MS, ASK_COOLDOWN_MS,
   MEET_RETRY_MS, MEET_RETRY_MAX_MS,
   ENV_PROMPT_FILE, PKG_VERSION, TICK_MAX_MS, TICK_WORLD_BUDGET_MS, TICK_MIN_MS,
-  HEARTBEAT_MS, SEEN_SAVE_MS, REPORT_RETRY_MS, STAY_DAYS_MIN, STAY_DAYS_MAX,
+  HEARTBEAT_MS, SEEN_SAVE_MS, REPORT_RETRY_MS, STAY_DAYS_MIN, STAY_DAYS_MAX, PARTY_MAX,
   DECIDE_HOUR, STAY_ONE_MORE, GO_HOME_CHANCE, HOME_RADIUS_KM, NOW_TAIL,
   FARE_PER_KM, TRAIN_FAST, TRAIN_SLOW, MEALS_PER_DAY, TIGHT_THRESHOLD,
   PURSE_TIGHT, PURSE_LOW, PURSE_EMPTY, LOW_KM, WORK_DAYS, WORK_PAY_RATE,
@@ -112,7 +115,39 @@ export async function resolveMeetOpt(self: any): Promise<MeetOptions | null> {
   return typeof self?.meetOptionsAsync === 'function' ? await self.meetOptionsAsync() : (self?.meetOptions?.() ?? null);
 }
 
+/**
+ * 单 41 退修：同行路线逐段检查（有路 + 禁飞 + 驾照 + 买得起），take/claim/发车同口径。
+ * 独立函数便于只拷了部分方法的轻量桩也走同一套检查。
+ */
+export function checkPledgeLegsCore(
+  ctx: Record<string, any>,
+  legs: Array<{ from: City; to: City; km: number; crossBorder?: boolean }>,
+): { ok: boolean; error?: string } {
+  for (const leg of legs) {
+    if (!canTravel(leg.from, leg.to)) {
+      return { ok: false, error: `${leg.to.name}从${leg.from.name}这儿去不了（隔着海，或者那边没有机场）` };
+    }
+    const cross = leg.crossBorder ?? (leg.from.country !== leg.to.country);
+    const mode = pickMode(
+      leg.from, leg.to, leg.km, Math.random, ctx.isTight(), ctx.noFly(),
+      ctx.affordMode(leg.km, 0.5, cross, { from: leg.from, to: leg.to }),
+      typeof ctx.effectiveHasLicense === 'function' ? !ctx.effectiveHasLicense() : false,
+      typeof ctx.effectiveLifeEnergy === 'function' ? ctx.effectiveLifeEnergy() : undefined,
+    );
+    if (!mode) {
+      const why = ctx.noFly() ? '禁飞/当前旅费档位不坐飞机，买不起飞机票' : '没合适的走法或买不起票';
+      return { ok: false, error: `${leg.from.name}→${leg.to.name}这一段眼下走不通（${why}）` };
+    }
+  }
+  return { ok: true };
+}
+
 export const socialMethods: Record<string, any> = {
+  checkPledgeLegs(
+    legs: Array<{ from: City; to: City; km: number; crossBorder?: boolean }>,
+  ): { ok: boolean; error?: string } {
+    return checkPledgeLegsCore(this, legs);
+  },
   /**
    * 碰面的配置。**没填地址就返回 null**，整个功能不工作 —— 这是默认状态。
    *
@@ -120,13 +155,13 @@ export const socialMethods: Record<string, any> = {
    * 只开一半（我能看别人、别人看不见我）是占便宜，不做。
    */
   isHubMode(): boolean {
-    return Boolean(normHubBaseUrl(this.cfg.hubUrl));
+    return Boolean(normHubBaseUrl(resolveEffectiveHubUrl(this.cfg)));
   },
 
   meetOptions(): MeetOptions | null {
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {
-      const hfix = normalizeHubUrl(this.cfg.hubUrl);
+      const hfix = normalizeHubUrl(hubRaw);
       this.meetUrlError = hfix.error;
       this.meetUrlFixed = hfix.fixed;
       if (!hfix.base) return null;
@@ -158,9 +193,9 @@ export const socialMethods: Record<string, any> = {
   },
 
   async meetOptionsAsync(): Promise<MeetOptions | null> {
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {
-      const hfix = normalizeHubUrl(this.cfg.hubUrl);
+      const hfix = normalizeHubUrl(hubRaw);
       this.meetUrlError = hfix.error;
       this.meetUrlFixed = hfix.fixed;
       if (!hfix.base) {
@@ -273,7 +308,19 @@ export const socialMethods: Record<string, any> = {
     if (!this.isHubMode()) return;
     const here = this.cityOrNull(this.st.hereId);
     const home = this.resolveHome().city;
-    const key = `${this.st.phase}:${this.st.hereId}:${this.cfg.withUser ? 1 : 0}:${this.st.pledge?.cityId ?? ''}`;
+    const legToId = this.st.phase === 'traveling' ? (this.st.leg?.toId ?? null) : null;
+    const legArriveAt = this.st.phase === 'traveling' ? (this.st.leg?.arriveAt ?? null) : null;
+    const key = [
+      this.st.phase,
+      this.st.hereId,
+      this.cfg.withUser ? 1 : 0,
+      this.st.pledge?.cityId ?? '',
+      this.st.pledge?.inviteId ?? '',
+      this.st.pledge?.meetCityId ?? '',
+      legToId ?? '',
+      legArriveAt ?? '',
+      this.st.returning ? 1 : 0,
+    ].join(':');
     const real = this.realNow().getTime();
     if (!force && key === this.lastHubExtKey && real - this.lastHubExtSyncAt < 15 * 60_000) {
       return;
@@ -300,12 +347,17 @@ export const socialMethods: Record<string, any> = {
         withUser: Boolean(this.cfg.withUser),
         everVisitedCount: this.st.everVisited.length,
         pledgeCityId: this.st.pledge?.cityId ?? null,
+        inviteId: this.st.pledge?.inviteId ?? null,
+        meetCityId: this.st.pledge?.meetCityId ?? null,
+        legToId,
+        legArriveAt,
+        returning: Boolean(this.st.returning),
       },
     }).catch(() => {});
   },
 
   meetUsable(): boolean {
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) return Boolean(normHubBaseUrl(hubRaw));
     return normalizeMeetTargets(this.cfg.meetUrl).bases.length > 0;
   },
@@ -551,7 +603,22 @@ export const socialMethods: Record<string, any> = {
     if (!p.arrivedAt || p.cityId !== hereId) return '';
     /* `stayDays` 是「已经住满几天」，标题里用的是 +1，这里跟着对齐。 */
     const n = Math.max(1, stayDays + 1);
-    const tail = n >= p.days ? '这是最后一天，明天就各走各的' : `还剩 ${p.days - n} 天`;
+    /*
+     * **超期要单独一档**（2026-12-05，读者 zzy1053）。
+     *
+     * 原来只有两档：`n >= p.days` 一律「这是最后一天，明天就各走各的」。
+     * 可她当天决定再待一天是常事 —— 于是同一句话连播两天：
+     * 12-04「今天是第 3 天，这是最后一天」，12-05「今天是第 4 天，这是最后一天」。
+     * 用户听到的是「昨天说散伙，今天还在一起」。
+     *
+     * 措辞按 `world-purse.ts` 那条同款判据走：**待满了不是她的失约**，
+     * 所以不说「还剩 0 天」，也不再说「最后一天」，只说事实 —— 日子待满了、人还在。
+     */
+    const tail = n > p.days
+      ? '日子已经待满，人还都在'
+      : n === p.days
+        ? '这是最后一天，明天就各走各的'
+        : `还剩 ${p.days - n} 天`;
     /*
      * **加一句白天真发生的事。**（2026-11-07 Mr.Q）
      *
@@ -712,6 +779,35 @@ export const socialMethods: Record<string, any> = {
       };
       if (!r.ok) return;
       await this.handleInvites(r.invites, now);
+
+      let inboxHasAccept = false;
+      let inboxHasPartyLeft = false;
+      if (meet.mode === 'hub' && meet.token) {
+        // 统一走共享消费器（处理完才 ack）：旧版在这里无差别 ack 会把信箱行程事件 journey.mail_trip 吞掉。
+        if (typeof (this as unknown as { consumeJourneyInboxShared?: unknown }).consumeJourneyInboxShared === 'function') {
+          const r = await (this as unknown as { consumeJourneyInboxShared: (n: Date) => Promise<{ hasAccept: boolean; hasPartyLeft: boolean }> })
+            .consumeJourneyInboxShared(now).catch(() => null);
+          inboxHasAccept = Boolean(r?.hasAccept);
+          inboxHasPartyLeft = Boolean(r?.hasPartyLeft);
+        } else {
+          const inbox = await syncJourneyInbox(meet, this.lastJourneyInboxId ?? 0).catch(() => null);
+          if (inbox?.ok && inbox.events.length > 0) {
+            this.lastJourneyInboxId = inbox.nextAfterId;
+            inboxHasAccept = inbox.events.some((e) => e.eventType === 'journey.invite_accepted');
+            inboxHasPartyLeft = inbox.events.some((e) => e.eventType === 'journey.party_left');
+            void ackJourneyInbox(meet, inbox.events.map((e) => e.id));
+          }
+        }
+      }
+
+      if ((r.mineTaken > 0 || inboxHasAccept) && !this.st.returning && this.st.phase !== 'traveling') {
+        await this.claimTakenInvite(meet, now);
+      }
+
+      const pledgeNow = this.activePledge(now);
+      if (pledgeNow && meet.mode === 'hub' && (!pledgeNow.arrivedAt || inboxHasPartyLeft)) {
+        await this.checkPartyStatus(pledgeNow, now);
+      }
     } catch {
       // 拿不到就算了。这不是她的事，也不该在日志里刷——下一轮再试。
     }
@@ -920,8 +1016,32 @@ export const socialMethods: Record<string, any> = {
       const stalePairs = staleSeen.filter((x) => x.petId).map((x) => ({ inviteId: x.id, memberPetId: x.petId! }));
       const staleIds = [...new Set(staleSeen.filter((x) => !x.petId).map((x) => x.id))];
       // 补发确认，避免曾本地记入 seen 但未成功 ack 的旧约一直占着 20 条上限；若有新成员加入同约一并补录
+      let pledgeUpdated = false;
+      let curPledge = this.st.pledge;
       for (const item of staleSeen) {
         const who = String(item.pet ?? '').trim();
+        const pid = String(item.petId ?? '').trim();
+        if (curPledge && curPledge.inviteId === item.id) {
+          const prevNames = curPledge.withPets ? [...curPledge.withPets] : [curPledge.withPet];
+          const prevIds = curPledge.withPetIds ? [...curPledge.withPetIds] : [];
+          let changed = false;
+          if (who && who !== '一只鱼' && !prevNames.includes(who)) {
+            prevNames.push(who);
+            changed = true;
+          }
+          if (pid && !prevIds.includes(pid)) {
+            prevIds.push(pid);
+            changed = true;
+          }
+          if (changed) {
+            curPledge = {
+              ...curPledge,
+              withPets: prevNames.slice(0, 3),
+              ...(prevIds.length ? { withPetIds: prevIds } : {}),
+            };
+            pledgeUpdated = true;
+          }
+        }
         if (!who || who === '一只鱼') continue;
         const entry = this.partyLog.list().find((pt) => pt.id === item.id);
         if (entry && !entry.pets.includes(who)) {
@@ -935,10 +1055,31 @@ export const socialMethods: Record<string, any> = {
           });
         }
       }
+      if (pledgeUpdated && curPledge) {
+        this.st = { ...this.st, pledge: curPledge };
+        this.persist();
+      }
       void ackTakenInvites(meet, staleIds, stalePairs);
     }
     const fresh = r.list.filter((x) => !seen.has(x.id));
     if (!fresh.length) return;
+    /*
+     * 单 41：多约冲突 —— **绝不覆盖当前有效 pledge，绝不对冲突邀约自动 /leave**
+     * （Hub 发起方 /leave 会取消整团，会团灭无辜队友）。只通知，交人/鱼显式处置。
+     */
+    const holding = this.activePledge(now);
+    if (holding && holding.inviteId !== fresh[0].id) {
+      await this.push(
+        'journey.pledge',
+        `pledge-conflict-${fresh[0].id}`,
+        `又有一条邀约（去${this.cityName(fresh[0].to)}）被人接了，但手上还守着去${this.cityName(holding.cityId)}的约。`
+        + '没有覆盖原约，也没有退团 —— 想换要约请先自己明确放弃当前这趟。',
+        'flush',
+      );
+      return;
+    }
+    /* 单 43：自有资金未到出游门槛，暂不认领新接单（门槛够了下一拍再认领）。 */
+    if (typeof this.lifeTravelGateCheck === 'function' && !this.lifeTravelGateCheck('accept').ok) return;
     const one = fresh[0];
     const same = r.list.filter((x) => x.id === one.id);
     const ackPairs = same.filter((x) => x.petId).map((x) => ({ inviteId: one.id, memberPetId: x.petId! }));
@@ -952,6 +1093,9 @@ export const socialMethods: Record<string, any> = {
     const allNames = [...new Set(
       same.map((x) => String(x?.pet ?? '').trim()).filter((x) => !!x && x !== '一只鱼'),
     )];
+    const allPetIds = [...new Set(
+      same.map((x) => String(x?.petId ?? '').trim()).filter(Boolean),
+    )];
     const names = allNames.slice(0, 3);
     const dest = cityById(one.to);
     if (!dest) return;
@@ -964,6 +1108,35 @@ export const socialMethods: Record<string, any> = {
      * 判据和 `takeInvite` 同一条，理由见那边。
      */
     const useMeet = meetCity && here && here.id !== dest.id ? meetCity : null;
+    /*
+     * 单 41：认领也要做和接约一样的完整往返预算 + 禁飞预检，
+     * 否则「被别人接了就认」会在钱不够时把整队带进死局。
+     */
+    if (here) {
+      const homeCity = this.resolveHome().city;
+      const legs = useMeet
+        ? [
+            { from: here, to: useMeet, km: Math.round(distanceKm(here, useMeet)), crossBorder: here.country !== useMeet.country },
+            { from: useMeet, to: dest, km: Math.round(distanceKm(useMeet, dest)), crossBorder: useMeet.country !== dest.country },
+            { from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country },
+          ]
+        : [
+            { from: here, to: dest, km: Math.round(distanceKm(here, dest)), crossBorder: here.country !== dest.country },
+            { from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country },
+          ];
+      const trip = this.pledgeAffordable(legs, one.days + 1, dest);
+      // 单 41 退修：与 takeInvite 共用逐段检查（中段禁飞同样拦）。
+      const legCheck = checkPledgeLegsCore(this, legs);
+      if (!trip.ok || !legCheck.ok) {
+        await this.push(
+          'journey.pledge',
+          `invite-taken-unaffordable-${one.id}`,
+          `有人接了去${dest.name}的约，但完整往返（含回家）的盘缠/走法不够${legCheck.error ? `（${legCheck.error}）` : ''}，这次先不认领，也不退掉对方的团。`,
+          'flush',
+        );
+        return;
+      }
+    }
     this.st = {
       ...this.st,
       pledge: {
@@ -971,8 +1144,10 @@ export const socialMethods: Record<string, any> = {
         days: one.days,
         withPet: names[0] ?? one.pet,
         withPets: names,
+        ...(allPetIds.length ? { withPetIds: allPetIds } : {}),
         inviteId: one.id,
         acceptedAt: now.toISOString(),
+        acceptedAtRealMs: this.realNow().getTime(),
         arrivedAt: here && here.id === dest.id ? now.toISOString() : null,
         ...(useMeet
           ? {
@@ -1006,16 +1181,23 @@ export const socialMethods: Record<string, any> = {
       city: dest.name,
     });
     this.persist();
+    void this.syncHubJourneyProfile?.(true);
     void ackTakenInvites(meet, ackPairs.length ? [] : [one.id], ackPairs);
     this.queueLifeEffect?.('有人接了同行邀约', { vitalsDelta: { social: 12, fun: 6 } });
     /*
-     * 有人接了话 —— 今天这一拍重开（2026-11-20，见 `reopenTodayDecision`）。
+     * 有人接了话 —— **先看凑齐没有**（2026-12-11 Mr.Q）。
      *
-     * 原来认领完就没了下文：`pledge` 写进了状态，但「今天走不走」早上八点已经
-     * 判过并且记进 `decidedOn`，于是她照原计划逛完一整天，明天早上才动身 ——
-     * 而那条事件的语气是「这就得往那儿走」。说了不走，比不说更难受。
+     * 原话：「以前决定过的一次旅游最多六个鱼，可是现在变成只要一个鱼接单就直接出发了」。
+     * 病根是这一句无条件 `reopenTodayDecision`：第一只鱼接下，当天就收拾东西动身，
+     * 剩下四个位置形同虚设 —— 别人还没来得及看见那条邀约，她已经走了。
+     *
+     * 现在：**接满 `PARTY_MAX - 1` 个人才当天走；没满就明早照常出发**。
+     * 不是「不去了」，是「等一晚，看还有没有人来」。
      */
-    const reopen = this.reopenTodayDecision(now);
+    const filled = allNames.length >= PARTY_MAX - 1;
+    const seatsLeft = Math.max(0, PARTY_MAX - 1 - allNames.length);
+    /* 单 41：发起方只要已有接单人就不再强等凑满 6 人（不再拖到次日 08:00）。 */
+    const reopen = allNames.length >= 1 ? this.reopenTodayDecision(now) : 'wait';
     await this.push(
       'journey.invite',
       `invite-taken-${one.id}`,
@@ -1031,10 +1213,12 @@ export const socialMethods: Record<string, any> = {
           : `\n也得真的往${dest.name}走 —— 路上该多久是多久，不是明天就到。`))
       + (reopen === 'reopened'
         // 重开了决策 ≠ 一定走得了（买不起票、路不通都可能拦下）。所以只说「这就安排」，不替她说「已经上路」。
-        ? `\n（今天剩下的行程会放下 —— 她这就收拾东西去赶车/赶飞机。）`
+        ? `\n（人凑齐了，今天剩下的行程会放下 —— 她这就收拾东西去赶车/赶飞机。）`
         : reopen === 'at-hour'
           ? `\n（今天的决策点还没到 —— 到点会重新判一次，多半直接动身。）`
-          : '')
+          : filled
+            ? ''
+            : `\n（还空着 ${seatsLeft} 个位置，先不动身 —— 明天早上照常出发；这之前还有人想一起，都还来得及。）`)
       + `\n（那边也是这么走的：${useMeet ? `先在${useMeet.name}碰头，` : ''}到了各待 ${one.days} 天，谁先到谁等。）`,
       'flush',
     );
@@ -1183,6 +1367,27 @@ export const socialMethods: Record<string, any> = {
         isError: true,
       };
     }
+    /* 单 43：自有资金出游硬门槛（与旅费分档解耦）。 */
+    {
+      const lifeGate = typeof this.lifeTravelGateCheck === 'function' ? this.lifeTravelGateCheck('invite') : { ok: true, reason: '' };
+      if (!lifeGate.ok) return { text: `这趟约发不出去：${lifeGate.reason}`, isError: true };
+    }
+    /* 单 25：旅费意愿分档 —— stay/near 不发跨城约，short/long 超天数/距离/票种/上限也拒发。 */
+    if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({
+        legs, days: d, to: c, kind: 'invite',
+        modeId: mode ? (modeIdOf(mode) ?? modeById(mode as ModeId)?.id ?? undefined) : undefined,
+      });
+      if (!wc.ok) {
+        const gap = Math.max(0, wc.need - (wc.left ?? 0));
+        return {
+          text: `这趟约发不出去：${wc.reason}`
+            + `（当前 ${wc.tier} 档、下限 ${wc.floor} 元；手上 ${wc.left} 元、约需 ${wc.need} 元${gap > 0 ? `，差 ${gap} 元` : ''}）。`
+            + '换个近一点的地方、少待几天，或者攒到下一档再约。',
+          isError: true,
+        };
+      }
+    }
     const r = await sendInvite(meet, {
       from: here.id,
       to: c.id,
@@ -1299,11 +1504,27 @@ export const socialMethods: Record<string, any> = {
            * 用真实时间算（`realNow`），世界时钟是乘过流速的。
            */
           const age = x.postedAt ? agoText(x.postedAt, this.realNow()) : '';
+          const destCity = dest ?? null;
+          let cantTake = '';
+          const lifeGate = typeof this.lifeTravelGateCheck === 'function' ? this.lifeTravelGateCheck('accept') : { ok: true, reason: '' };
+          if (!lifeGate.ok) cantTake = '（自有资金还没到出游门槛，她眼下接不了）';
+          else if (destCity && typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+            const kmTo = Math.round(distanceKm(here, destCity));
+            const wc = this.travelWillingCheck({
+              legs: [{ km: kmTo, crossBorder: here.country !== destCity.country, from: here, to: destCity }],
+              days: x.days,
+              to: destCity,
+              kind: 'accept',
+              modeId: x.mode ? (modeIdOf(x.mode) ?? modeById(x.mode as ModeId)?.id ?? undefined) : undefined,
+            });
+            if (!wc.ok) cantTake = `（她眼下接不起：${wc.tier} 档、需 ${wc.need} 元、手上 ${wc.left} 元）`;
+          }
           return `- ${this.nameOf(x.pet)} 想去${dest?.name ?? x.to}，待 ${x.days} 天`
             + (where ? `，${where}` : '')
             + (x.mode ? `，坐${x.mode}` : '')
             + (age ? `，${age}发的` : '')
             + (x.note ? `（「${x.note}」）` : '')
+            + cantTake
             + `　id=${x.id}`;
         }).join('\n')
         + tail,
@@ -1697,19 +1918,6 @@ export const socialMethods: Record<string, any> = {
      * 她答应了，第二天才发现自己到不了会合的地方。
      */
     const firstStop = useMeet ?? dest;
-    if (!canTravel(here, firstStop)) {
-      return {
-        text: `${firstStop.name}从${here.name}这儿去不了（隔着海，或者那边没有机场）。`
-          + '先别接 —— 答应了到不了，比不答应难看。',
-        isError: true,
-      };
-    }
-    if (useMeet && !canTravel(useMeet, dest)) {
-      return {
-        text: `从见面的${useMeet.name}没路去${dest.name}。先别接 —— 见上了也走不成。`,
-        isError: true,
-      };
-    }
     /*
      * **买不起的也不接。**
      *
@@ -1724,13 +1932,6 @@ export const socialMethods: Record<string, any> = {
       here, firstStop, km, Math.random, this.isTight(), this.noFly(),
       this.affordMode(km, 0.5, here.country !== firstStop.country, { from: here, to: firstStop }),
     );
-    if (!canGo) {
-      return {
-        text: `从${here.name}去${firstStop.name}这一趟的票钱她付不起（${km} 公里）。`
-          + '先别接 —— 答应了买不起票，第二天就得反悔，比不接难看。',
-        isError: true,
-      };
-    }
     /*
      * **整趟撑不住也不接**（2026-11-21，Mr.Q：「钱不够最好让她不要接邀约（花销开关打开的情况下）」）。
      *
@@ -1747,7 +1948,30 @@ export const socialMethods: Record<string, any> = {
           { from: useMeet, to: dest, km: Math.round(distanceKm(useMeet, dest)), crossBorder: useMeet.country !== dest.country },
         ]
       : [{ from: here, to: firstStop, km, crossBorder: here.country !== firstStop.country }];
-    const trip = this.pledgeAffordable(legs, one.days, dest);
+    /*
+     * 单 41：算**完整往返**（here → meet → dest → home），不是只算去程；
+     * 再叠 1 晚食宿缓冲。钱只够去、不够回来时，接了就是放鸽子。
+     */
+    legs.push({ from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country });
+    /*
+     * 单 41 退修：逐段（含中段与回程）共用同一套「有路 + 禁飞 + 驾照 + 买得起」检查，
+     * take 与 claim 同口径，绝不只看首末段。
+     */
+    const legCheck = checkPledgeLegsCore(this, legs);
+    if (!legCheck.ok) {
+      return {
+        text: `${legCheck.error}。先别接 —— 答应了到不了/走不成，比不答应难看。`,
+        isError: true,
+      };
+    }
+    if (!canGo) {
+      return {
+        text: `从${here.name}去${firstStop.name}这一趟的票钱她付不起（${km} 公里）。`
+          + '先别接 —— 答应了买不起票，第二天就得反悔，比不接难看。',
+        isError: true,
+      };
+    }
+    const trip = this.pledgeAffordable(legs, one.days + 1, dest);
     if (!trip.ok) {
       return {
         text: `这趟她撑不住：票 ${trip.fare}（最便宜那种）+ ${trip.days} 天住吃`
@@ -1757,6 +1981,27 @@ export const socialMethods: Record<string, any> = {
           + '（要把花销关掉、或者把预算调大，这条才会放开。）',
         isError: true,
       };
+    }
+    /* 单 43：自有资金出游硬门槛——赶在 `/accept` 之前硬拒，不写 pledge。 */
+    {
+      const lifeGate = typeof this.lifeTravelGateCheck === 'function' ? this.lifeTravelGateCheck('accept') : { ok: true, reason: '' };
+      if (!lifeGate.ok) return { text: `这趟先接不了：${lifeGate.reason}`, isError: true };
+    }
+    /* 单 25：旅费意愿分档 —— stay/near 拒接跨城约，short/long 超档也拒接；拒绝时不写 pledge。 */
+    if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({
+        legs, days: one.days, to: dest, kind: 'accept',
+        modeId: one.mode ? (modeIdOf(one.mode) ?? modeById(one.mode as ModeId)?.id ?? undefined) : undefined,
+      });
+      if (!wc.ok) {
+        const gap = Math.max(0, wc.need - (wc.left ?? 0));
+        return {
+          text: `这趟接不了：${wc.reason}`
+            + `（当前 ${wc.tier} 档、下限 ${wc.floor} 元；手上 ${wc.left} 元、约需 ${wc.need} 元${gap > 0 ? `，差 ${gap} 元` : ''}）。`
+            + '先别接 —— 答应了去不成，比不接更难看。',
+          isError: true,
+        };
+      }
     }
     /*
      * **赶得到吗**（2026-11-07 的 invite 档抓到）。
@@ -1832,8 +2077,10 @@ export const socialMethods: Record<string, any> = {
         days: r.days,
         withPet: r.withPet,
         withPets: [r.withPet],
+        ...(r.petId ? { withPetIds: [r.petId] } : {}),
         inviteId: id,
         acceptedAt: now.toISOString(),
+        acceptedAtRealMs: this.realNow().getTime(),
         arrivedAt: here.id === dest.id ? now.toISOString() : null,
         /*
          * 见面城。**没有这一级就不写这两个字段** —— 老约定（和老服务端回的）
@@ -1864,6 +2111,7 @@ export const socialMethods: Record<string, any> = {
       city: dest.name,
     });
     this.persist();
+    void this.syncHubJourneyProfile?.(true);
     this.queueLifeEffect?.('接下同行邀约', { vitalsDelta: { social: 12, fun: 6 } });
 
     /*
@@ -1981,6 +2229,296 @@ export const socialMethods: Record<string, any> = {
    * 代价是**只在早上问一次**（调用点在每天那个决策点）。
    * 对方当天下午才到的，她第二天早上才看见 —— 这就是「等一天」，可以接受。
    */
+  /**
+   * Hub 模式四态等伴巡检（arrived / en_route / bailed / stale + waiting）。
+   * 旧服返回 404 时返回 fallback_404，由调用方平滑降级回原有 matesHere。
+   */
+  async checkPartyStatus(
+    p: Pledge,
+    now: Date,
+  ): Promise<{
+    mode: PartyCheckStatus | 'fallback_404' | 'not_hub' | 'error';
+    arrivedNames: string[];
+    summary?: string;
+  }> {
+    const meet = await resolveMeetOpt(this);
+    if (!meet || meet.mode !== 'hub' || !meet.token) {
+      return { mode: 'not_hub', arrivedNames: [] };
+    }
+    const id = String(p.inviteId ?? '').trim().toLowerCase();
+    if (!/^[a-f0-9]{16}$/.test(id)) {
+      return { mode: 'not_hub', arrivedNames: [] };
+    }
+    const res = await fetchPartyStatus(meet, id);
+    if (!res.ok) {
+      if (res.notSupported) return { mode: 'fallback_404', arrivedNames: [] };
+      return { mode: 'error', arrivedNames: [] };
+    }
+
+    this.lastMeetOk = true;
+    const data = res.data;
+    /*
+     * 单 41：时钟一律用服务端真实 UTC。世界时钟被 24x 快进 30 小时后，旧代码拿它去比
+     * profile.updatedAt（真实时间）会直接判「失联」；旧服没有 serverNow 就回退 Date.now()。
+     */
+    const serverMs = typeof data.serverNow === 'string' && Number.isFinite(Date.parse(data.serverNow))
+      ? Date.parse(data.serverNow)
+      : this.realNow().getTime();
+    const myPetId = String(meet.petId || meet.uid || '').trim();
+    const peers = data.members.filter((m) => m.petId !== myPetId);
+    const targetMeetId = p.meetCityId || p.cityId;
+    const targetCity = cityById(targetMeetId);
+    const targetName = targetCity?.name ?? this.cityName(targetMeetId);
+    const destName = this.cityName(p.cityId);
+
+    // 发起方已整条取消邀约：直接止损清理本地 pledge
+    if (data.inviteStatus === 'cancelled') {
+      if (this.st.pledge && this.st.pledge.inviteId === p.inviteId) {
+        const who = this.whoOfPledge(p);
+        this.st = { ...this.st, pledge: null };
+        this.persist();
+        void this.syncHubJourneyProfile?.(true);
+        const msg = `${who}取消了去${destName}的同行邀约，这趟约定已经作废，不用在${targetName}继续等了。`;
+        this.log?.info(`同行止损：${msg}`);
+        await this.push('journey.pledge', `pledge-cancelled-${p.inviteId}`, msg, 'flush');
+      }
+      return { mode: 'bailed', arrivedNames: [], summary: '对方已取消同行邀约' };
+    }
+
+    if (!peers.length) {
+      return { mode: 'waiting', arrivedNames: [] };
+    }
+
+    const acceptedMs = typeof p.acceptedAtRealMs === 'number' && Number.isFinite(p.acceptedAtRealMs)
+      ? p.acceptedAtRealMs
+      : Date.parse(p.acceptedAt);
+    const nowMs = serverMs;
+    const STALE_MS = 24 * 3_600_000;
+
+    type ClassifiedPeer = {
+      member: HubPartyMember;
+      status: PartyCheckStatus;
+      reason: string;
+      etaText?: string;
+    };
+
+    const formatEta = (arriveIso: string | null): string => {
+      if (!arriveIso) return '预计晚些时候';
+      const ms = Date.parse(arriveIso);
+      if (!Number.isFinite(ms)) return arriveIso.slice(0, 16);
+      const tz = targetCity?.tz ?? 'Asia/Shanghai';
+      const m = localMoment(new Date(ms), tz);
+      const nowM = localMoment(now, tz);
+      const hhmm = fmtHour(m.decimal);
+      return m.dateKey === nowM.dateKey ? `今天 ${hhmm}` : `${m.dateKey.slice(5)} ${hhmm}`;
+    };
+
+    const classified: ClassifiedPeer[] = peers.map((m) => {
+      const prof = m.profile;
+      const profUpdatedMs = prof?.updatedAt ? Date.parse(prof.updatedAt) : NaN;
+      const lastSeenMs = m.lastSeenAt ? Date.parse(m.lastSeenAt) : NaN;
+      const freshTsMs = Number.isFinite(profUpdatedMs) ? profUpdatedMs : lastSeenMs;
+      const updatedAfterAccept = Number.isFinite(profUpdatedMs) && Number.isFinite(acceptedMs) && profUpdatedMs > acceptedMs;
+
+      if (m.partyStatus === 'left') {
+        const why = m.leftReason ? `退队（${m.leftReason}）` : '已退队';
+        return { member: m, status: 'bailed', reason: why };
+      }
+
+      if (updatedAfterAccept && prof) {
+        if (prof.returning) {
+          return { member: m, status: 'bailed', reason: '已开始往家返程' };
+        }
+        if (prof.inviteId !== null && prof.inviteId !== p.inviteId) {
+          return { member: m, status: 'bailed', reason: '已改换其他同行约定' };
+        }
+        if (prof.phase === 'traveling' && prof.legToId && prof.legToId !== targetMeetId && prof.legToId !== p.cityId) {
+          return { member: m, status: 'bailed', reason: `改去${this.cityName(prof.legToId)}了` };
+        }
+        if (
+          prof.inviteId === null
+          && prof.cityId !== targetMeetId
+          && prof.cityId !== p.cityId
+          && prof.legToId !== targetMeetId
+          && prof.legToId !== p.cityId
+        ) {
+          // 单 41：刚接单的 90 分钟内 profile 可能还没回写 inviteId —— 这是宽限，不是爽约。
+          if (Number.isFinite(acceptedMs) && nowMs - acceptedMs <= PARTY_CLAIM_GRACE_MS) {
+            return { member: m, status: 'waiting', reason: '刚接单，等服务端回写' };
+          }
+          return { member: m, status: 'bailed', reason: '已放弃本次同行约定' };
+        }
+      }
+
+      if (prof && prof.phase === 'staying' && prof.cityId === targetMeetId && !prof.returning) {
+        return { member: m, status: 'arrived', reason: `已在${targetName}` };
+      }
+
+      if (
+        prof
+        && prof.phase === 'traveling'
+        && (prof.legToId === targetMeetId || prof.legToId === p.cityId)
+        && prof.inviteId === p.inviteId
+      ) {
+        const etaText = formatEta(prof.legArriveAt);
+        return { member: m, status: 'en_route', reason: `正往${targetName}赶`, etaText };
+      }
+
+      const silentMs = Number.isFinite(freshTsMs)
+        ? nowMs - freshTsMs
+        : (Number.isFinite(acceptedMs) ? nowMs - acceptedMs : 0);
+      if (silentMs >= STALE_MS) {
+        return { member: m, status: 'stale', reason: '超过 24 小时无动态' };
+      }
+
+      return { member: m, status: 'waiting', reason: '暂未动身或尚未到达' };
+    });
+
+    const bailedPeers = classified.filter((x) => x.status === 'bailed');
+    const activePeers = classified.filter((x) => x.status !== 'bailed');
+
+    // 全部同伴爽约 / 单人约爽约：立即止损解除，不再傻等 3 天
+    if (bailedPeers.length > 0 && activePeers.length === 0) {
+      const bailedSummary = bailedPeers.map((x) => `${x.member.displayName}（${x.reason}）`).join('、');
+      if (this.st.pledge && this.st.pledge.inviteId === p.inviteId) {
+        this.st = { ...this.st, pledge: null };
+        this.persist();
+        void this.syncHubJourneyProfile?.(true);
+      }
+      const msg = `${bailedSummary} —— 跟对方约在${targetName}碰头去${destName}的那趟已经黄了，提前解除约定，不用白等三天。`;
+      this.log?.info(`同行止损（单人/全员爽约）：${msg}`);
+      await this.push('journey.pledge', `pledge-bailed-${p.inviteId}`, msg, 'flush');
+      return { mode: 'bailed', arrivedNames: [], summary: bailedSummary };
+    }
+
+    let curPledge = this.st.pledge && this.st.pledge.inviteId === p.inviteId ? this.st.pledge : p;
+    /*
+     * 单 41：退队播报只播**新增**的那些人，历史退队不重播；同时主动把新入队者同步进 withPets。
+     * 两份 petId 账本都落盘跨重启保真。
+     */
+    const notified = new Set(p.notifiedBailedPetIds ?? []);
+    const newBailers = bailedPeers.filter((x) => x.member.petId && !notified.has(x.member.petId));
+    const known = new Set(p.knownMemberPetIds ?? curPledge.withPetIds ?? []);
+    const newcomers = activePeers.filter((x) => x.member.petId && !known.has(x.member.petId));
+    for (const x of newBailers) if (x.member.petId) notified.add(x.member.petId);
+    for (const x of newcomers) if (x.member.petId) known.add(x.member.petId);
+
+    // 多人约：仅剔除爽约成员，保留其余伙伴继续等
+    if (bailedPeers.length > 0 && activePeers.length > 0) {
+      const bailedIds = new Set(bailedPeers.map((x) => x.member.petId));
+      const bailedNames = new Set(bailedPeers.map((x) => x.member.displayName));
+      const keepIds = activePeers.map((x) => x.member.petId);
+      const keepNames = activePeers.map((x) => x.member.displayName);
+      curPledge = {
+        ...curPledge,
+        withPet: keepNames[0] ?? curPledge.withPet,
+        withPets: keepNames.slice(0, 3),
+        withPetIds: keepIds,
+        notifiedBailedPetIds: [...notified],
+        knownMemberPetIds: [...known],
+      };
+      if (this.st.pledge && this.st.pledge.inviteId === p.inviteId) {
+        this.st = { ...this.st, pledge: curPledge };
+        this.persist();
+      }
+      if (newBailers.length) {
+        const bailedDesc = newBailers.map((x) => `${x.member.displayName}（${x.reason}）`).join('、');
+        const keyIds = newBailers.map((x) => x.member.petId).sort().join(',');
+        /*
+         * 单 41 退修：先分类到达/完结再选话术 —— 人已到或已在约定城，绝不再说「继续等」。
+         */
+        const arrivedNow = activePeers.filter((x) => x.status === 'arrived').map((x) => x.member.displayName);
+        const selfArrived = Boolean(curPledge.arrivedAt);
+        const allArrived = arrivedNow.length === activePeers.length;
+        const msg = (selfArrived || allArrived)
+          ? `${bailedDesc}退出了去${destName}的同行；已到${targetName}：${(arrivedNow.length ? arrivedNow : keepNames).join('、')}，不用再等。`
+          : `${bailedDesc}退出了去${destName}的同行；已从同行名单中移出，继续等${keepNames.join('、')}。`;
+        this.log?.info(`多人同行剔除爽约成员：${msg}`);
+        await this.push('journey.pledge', `pledge-bailed-${p.inviteId}-${keyIds}`, msg, 'flush');
+      }
+      if (newcomers.length) {
+        const joined = newcomers.map((x) => x.member.displayName).join('、');
+        await this.push(
+          'journey.pledge',
+          `pledge-joined-${p.inviteId}-${newcomers.map((x) => x.member.petId).sort().join(',')}`,
+          `${joined}也加入了去${destName}的同行，已经记进同行名单。`,
+          'flush',
+        );
+      }
+    } else if (this.st.pledge && this.st.pledge.inviteId === p.inviteId) {
+      // 没有退队也要同步新入队者（含单人约有新人接的情况）。
+      const keepIds = activePeers.map((x) => x.member.petId);
+      curPledge = {
+        ...curPledge,
+        ...(keepIds.length && (!curPledge.withPetIds || curPledge.withPetIds.length !== keepIds.length)
+          ? { withPetIds: keepIds } : {}),
+        ...(newcomers.length ? {
+          withPets: [...new Set([...(curPledge.withPets ?? [curPledge.withPet]), ...newcomers.map((x) => x.member.displayName)])].slice(0, 3),
+        } : {}),
+        notifiedBailedPetIds: [...notified],
+        knownMemberPetIds: [...known],
+      };
+      this.st = { ...this.st, pledge: curPledge };
+      this.persist();
+      if (newcomers.length) {
+        await this.push(
+          'journey.pledge',
+          `pledge-joined-${p.inviteId}-${newcomers.map((x) => x.member.petId).sort().join(',')}`,
+          `${newcomers.map((x) => x.member.displayName).join('、')}也加入了去${destName}的同行，已经记进同行名单。`,
+          'flush',
+        );
+      }
+    }
+
+    const arrivedPeers = activePeers.filter((x) => x.status === 'arrived');
+    const enRoutePeers = activePeers.filter((x) => x.status === 'en_route');
+    const stalePeers = activePeers.filter((x) => x.status === 'stale');
+
+    let finalStatus: PartyCheckStatus;
+    let summary: string;
+    let arrivedNames: string[] = [];
+
+    if (arrivedPeers.length > 0) {
+      finalStatus = 'arrived';
+      arrivedNames = arrivedPeers.map((x) => x.member.displayName);
+      summary = `${arrivedNames.join('、')}已到${targetName}，可以一起往${destName}动身`;
+    } else if (enRoutePeers.length > 0) {
+      finalStatus = 'en_route';
+      summary = enRoutePeers
+        .map((x) => `${x.member.displayName}正往${targetName}赶（预计 ${x.etaText ?? '晚些时候'} 到达）`)
+        .join('；');
+    } else if (stalePeers.length > 0 && stalePeers.length === activePeers.length) {
+      finalStatus = 'stale';
+      const staleNames = stalePeers.map((x) => x.member.displayName).join('、');
+      summary = `${staleNames}已超过 24 小时无状态更新，可能失联（不想继续等可用 journey_give_up 放弃）`;
+    } else {
+      finalStatus = 'waiting';
+      const waitNames = activePeers.map((x) => x.member.displayName).join('、');
+      summary = `${waitNames}仍在同行约定中，暂未动身或尚未抵达${targetName}`;
+    }
+
+    if (this.st.pledge && this.st.pledge.inviteId === p.inviteId) {
+      const nextPledge: Pledge = {
+        ...curPledge,
+        ...(finalStatus === 'arrived' ? { meetSeenAt: curPledge.meetSeenAt ?? now.toISOString() } : {}),
+        partyCheck: {
+          checkedAt: now.toISOString(),
+          status: finalStatus,
+          summary,
+        },
+      };
+      this.st = { ...this.st, pledge: nextPledge };
+      this.persist();
+      if (finalStatus === 'arrived' && nextPledge.meetCityId && nextPledge.meetArrivedAt && !nextPledge.arrivedAt) {
+        this.log?.info(`通过 Hub 实时位置确认${arrivedNames.join('、')}已到${targetName}，准备一起动身。`);
+        this.reopenTodayDecision?.(now);
+      }
+    }
+
+    return { mode: finalStatus, arrivedNames, summary };
+  },
+
+
   async matesHere(p: Pledge, here: City, now: Date): Promise<{ names: string[]; ok: boolean }> {
     const meet = await resolveMeetOpt(this);
     if (!meet) return { names: [], ok: false };
@@ -2177,6 +2715,7 @@ export const socialMethods: Record<string, any> = {
     const ask = askWrite ? this.impressionAsk(p) : '';
     this.st = { ...this.st, pledge: null };
     this.persist();
+    void this.syncHubJourneyProfile?.(true);
     this.log?.info(`约定作废（${why}）。`);
     void this.push(
       'journey.invite',
@@ -2190,14 +2729,15 @@ export const socialMethods: Record<string, any> = {
      * 原话：「钱是比约定重要啊，这种情况最好给约定对方反馈一下。」
      *
      * 原来只在自己这边推一条事件，对方那边什么都不知道 —— 人家可能还在那座城里等。
-     * 走的是 `/card` 留言板（服务端本来就有，不用改接口），40 字上限。
+     * 走的是 `/card` 留言板（服务端本来就有，不用改接口），40 字上限；
+     * Hub 模式下同步调用 `/v1/journey/invites/:id/leave` 通知退队（失败降级不阻塞本地清理）。
      */
-    void this.tellTheOtherSide(p, why);
+    void this.tellTheOtherSide(p, why, !askWrite);
   },
 
 
   /**
-   * 约作废时，给对岸留一句话。
+   * 约作废时，给对岸留一句话（Hub 模式同步调用退队接口）。
    *
    * ## 为什么只写「哪一趟、去不成」，不写细节
    *
@@ -2207,19 +2747,45 @@ export const socialMethods: Record<string, any> = {
    *
    * 对方要的是「这事儿黄了」，不是我们这边的账目。
    */
-  async tellTheOtherSide(p: Pledge, why: string): Promise<void> {
+  async tellTheOtherSide(p: Pledge, why: string, callLeave = true): Promise<void> {
     const meet = await resolveMeetOpt(this);
     if (!meet) return;
     const id = String(p.inviteId ?? '');
     if (!/^[a-f0-9]{16}$/.test(id)) return;
     const city = this.cityName(p.cityId);
-    const short = why.includes('钱')
-      ? '钱不够了'
-      : why.includes('叫')
-        ? '得先回家'
-        : why.includes('上限')
-          ? '出门时间到了'
-          : '临时出了岔子';
+    /*
+     * 单 41：把真实退因映射全，不再一律「临时出了岔子」。
+     * `callLeave === false` 是对方正常完结（`done === true`）—— 一趟圆满结束，
+     * 绝不能再给对方留一张「那趟我去不成了」的卡。
+     */
+    // 按原因码分类，顺序从具体到一般：禁飞和没赶上不得被“钱/旅费”或兜底吞掉。
+    const short = /NO_FLY|noFly|不坐飞机|禁飞/.test(why)
+      ? '坐不了飞机/走法不合'
+      : /没赶上|过了.*还没到|超时未到|赶不上/.test(why)
+        ? '没赶上'
+        : /出门上限|出门次数/.test(why)
+          ? '出门次数到了'
+          : /钱不够|旅费不够|预算不够|买不起|盘缠不够/.test(why)
+            ? '钱不够了'
+            : /叫回|回家|返程/.test(why)
+              ? '得先回家'
+              : /出门时间|待满|超过.*周/.test(why)
+                ? '出门时间到了'
+                : /改道|改行程|改签|换城|换地方/.test(why)
+                  ? '改了行程'
+                  : /撞期|时间撞上/.test(why)
+                    ? '时间撞上了'
+                    : /拒绝|拒绝赴约|作罢|放鸽子/.test(why)
+                      ? '这趟没成'
+                      : '临时有变动';
+    if (!callLeave) return;
+    if (meet.mode === 'hub' && meet.token) {
+      try {
+        await leaveInvite(meet, id, short);
+      } catch {
+        // Hub 退队失败降级不阻塞本地清理，继续尝试写留言卡
+      }
+    }
     try {
       await putCard(meet, id, `${city}那趟我去不成了：${short}。`.slice(0, 40), '');
     } catch {

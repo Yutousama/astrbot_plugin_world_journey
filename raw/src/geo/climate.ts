@@ -80,7 +80,7 @@ const REGION_CLIMATE: Record<string, Climate> = {
 const COUNTRY_CLIMATE: Record<string, Climate> = {
   CN: 'temperate',      // 兜底；国内靠下面更细的省份表
   JP: 'humid-mild', KR: 'temperate',
-  TH: 'tropical', SG: 'tropical', VN: 'tropical',
+  TH: 'tropical', SG: 'tropical', VN: 'tropical', MY: 'tropical',
   FR: 'temperate', GB: 'temperate', IT: 'temperate', TR: 'temperate',
   RU: 'cold',
   US: 'temperate', AU: 'temperate', NZ: 'temperate',
@@ -98,6 +98,11 @@ const COUNTRY_CLIMATE: Record<string, Climate> = {
    * 墨西哥给 tropical 兜底（坎昆、梅里达），墨西哥城和瓜纳华托靠「高原」tag 抬走。
    */
   AR: 'temperate', CA: 'temperate', MX: 'tropical',
+  ES: 'temperate', PT: 'temperate', GR: 'temperate', IS: 'cold',
+  SK: 'temperate', HR: 'temperate', SI: 'temperate', RS: 'temperate',
+  BA: 'temperate', ME: 'temperate', BG: 'temperate', RO: 'temperate',
+  /* 2026-12-18 第九批单 31：北欧四国（具体冷暖仍以各城显式 climate 为准）。 */
+  DK: 'temperate', SE: 'cold', NO: 'cold', FI: 'cold',
 };
 
 /**
@@ -146,8 +151,9 @@ const TAG_CLIMATE: readonly { tag: string; climate: Climate }[] = [
   { tag: '雪山', climate: 'plateau' },
 ];
 
-/** 判一个城市的气候档。tags 优先，其次省份，最后给个温带兜底。 */
+/** 判一个城市的气候档。若城市自带清洗后的显式气候档则优先，其次按 tags / 省份 / 国家兜底。 */
 export function climateOf(city: City): Climate {
+  if (city.climate) return city.climate;
   for (const rule of TAG_CLIMATE) {
     if (city.tags.includes(rule.tag)) return rule.climate;
   }
