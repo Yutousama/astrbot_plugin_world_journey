@@ -95,6 +95,10 @@ test("瓦片地图从省级视图开始显示到访城市的定位点（纯色�
     "普通到访城市圆点应使用「去过」同一颜色，不再单列「到访城市」图例");
   assert.match(style, /\.fp-map-marker\.is-home\s*\{[^}]*background:\s*var\(--fp-home\)/);
   assert.match(style, /\.fp-map-marker\.is-current\s*\{[^}]*background:\s*var\(--fp-current\)/);
+  assert.match(style, /\.fp-map-marker\s*\{[^}]*width:\s*7px;\s*height:\s*7px;/,
+    "瓦片地图圆点直径应为原来的约一半（7px，含边框）");
+  assert.match(style, /\.fp-map-marker\s*\{[^}]*border:\s*1px solid var\(--fp-visited-line\)/,
+    "瓦片地图圆点边框应从 2px 缩小到 1px");
 });
 
 function stageVariables(selector) {
@@ -129,7 +133,14 @@ test("左下角图例颜色与实际地图的当前 / 出发地 / 路线颜色�
     const tileVars = stageVariables(theme === "dark"
       ? '[data-theme="dark"] .footprints-stage[data-map-mode="tile"] {'
       : '.footprints-stage[data-map-mode="tile"] {');
-    assert.equal(tileVars["fp-visited"], undefined, "瓦片地图的「去过」圆点也使用同一种奶白色");
+    if (theme === "light") {
+      assert.equal(tileVars["fp-visited"], undefined, "浅色瓦片地图的「去过」圆点与图例共用同一种奶白色");
+      assert.ok(sameColor(tileVars["fp-visited-line"], tile.visitedLine), "浅色瓦片圆点描边应与实际边线同色系");
+    } else {
+      assert.equal(tileVars["fp-visited"], "#eadbc7", "深色瓦片地图的奶白圆点应压低亮度，避免刺眼");
+      assert.equal(tileVars["fp-visited-line"], "#7fa991", "深色瓦片地图的圆点描边应使用柔和薄荷色");
+      assert.equal(tileVars["fp-home"], "#62b8cc", "深色瓦片地图的出发地 / 光环应使用柔和青蓝");
+    }
     assert.ok(sameColor(vars["fp-current"], tile.route), `${theme} 图例「当前」应使用路线 / 当前站点的橙色`);
     assert.ok(sameColor(vars["fp-current"], globe.route), `${theme} 3D 地球的当前站点和路线也应与图例一致`);
     assert.ok(sameColor(vars["fp-home"], tile.home), `${theme} 图例「出发地」应使用实际 home 色`);
@@ -137,7 +148,6 @@ test("左下角图例颜色与实际地图的当前 / 出发地 / 路线颜色�
     // 普通到访城市圆点与「去过」图例共用奶白色；不再单列「到访城市」，避免图例重复。
     assert.ok(sameColor(vars["fp-visited"], globe.city), `${theme} 3D 地球的普通到访城市圆点应与「去过」同色`);
     assert.ok(sameColor(vars["fp-visited-line"], globe.visitedLine), `${theme} 圆点描边应与实际边线同色系`);
-    assert.ok(sameColor(tileVars["fp-visited-line"], tile.visitedLine), `${theme} 瓦片地图圆点描边应与实际边线同色系`);
     assert.ok(sameColor(vars["fp-dash"], globe.dash), `${theme} 图例「南海断续线」应使用实际虚线颜色`);
     assert.notEqual(vars["fp-current"], vars["fp-home"], "当前与出发地不能共用同一颜色");
   }
