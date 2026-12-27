@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   FOOTPRINT_MARKER_MIN_ZOOM, FOOTPRINTS_MAP_PALETTE,
 } from "../plugin/astrbot_plugin_world_journey/pages/config-center/footprints-map.js";
@@ -85,4 +87,38 @@ test("本地 3D 地球的省州边界与已到访高亮同样遵循浅蓝 / 浅�
 test("瓦片地图从省级视图开始显示到访城市的定位点与旅拍徽标", () => {
   assert.equal(FOOTPRINT_MARKER_MIN_ZOOM, 3);
   assert.ok(FOOTPRINT_MARKER_MIN_ZOOM >= 3 && FOOTPRINT_MARKER_MIN_ZOOM < 6);
+});
+
+function stageVariables(selector) {
+  const css = readFileSync(join(process.cwd(),
+    "plugin/astrbot_plugin_world_journey/pages/config-center/style.css"), "utf8");
+  const start = css.indexOf(selector);
+  assert.ok(start >= 0, `缺少样式块：${selector}`);
+  const open = css.indexOf("{", start);
+  const close = css.indexOf("}", open);
+  const block = css.slice(open + 1, close);
+  const vars = {};
+  for (const match of block.matchAll(/--(fp-[\w-]+)\s*:\s*([^;]+);/g)) vars[match[1]] = match[2].trim();
+  return vars;
+}
+
+function sameColor(left, right) {
+  return String(left).replace(/\s+/g, "").toLowerCase() === String(right).replace(/\s+/g, "").toLowerCase();
+}
+
+test("左下角图例颜色与实际地图的当前 / 出发地 / 路线颜色一致（浅色与深色）", () => {
+  for (const theme of ["light", "dark"]) {
+    const vars = stageVariables(theme === "dark"
+      ? '[data-theme="dark"] .footprints-stage {'
+      : ".footprints-stage {");
+    const tile = FOOTPRINTS_MAP_PALETTE[theme];
+    const globe = GLOBE_PALETTE[theme];
+    assert.ok(sameColor(vars["fp-visited"], tile.visitedFill), `${theme} 图例「去过」应使用实际点亮填充色`);
+    assert.ok(sameColor(vars["fp-current"], tile.route), `${theme} 图例「当前」应使用路线 / 当前站点的橙色`);
+    assert.ok(sameColor(vars["fp-current"], globe.route), `${theme} 3D 地球的当前站点和路线也应与图例一致`);
+    assert.ok(sameColor(vars["fp-home"], tile.home), `${theme} 图例「出发地」应使用实际 home 色`);
+    assert.ok(sameColor(vars["fp-home"], globe.selected), `${theme} 3D 地球的出发地也应与图例一致`);
+    assert.ok(sameColor(vars["fp-dash"], globe.dash), `${theme} 图例「南海断续线」应使用实际虚线颜色`);
+    assert.notEqual(vars["fp-current"], vars["fp-home"], "当前与出发地不能共用同一颜色");
+  }
 });

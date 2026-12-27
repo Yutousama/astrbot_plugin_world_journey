@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LocalGlobe } from "../plugin/astrbot_plugin_world_journey/pages/config-center/footprints-globe.js";
+import {
+  GLOBE_MAX_SCALE, GLOBE_MIN_SCALE, LocalGlobe,
+} from "../plugin/astrbot_plugin_world_journey/pages/config-center/footprints-globe.js";
+import {
+  greatCircleLine, pointAlongPath, shownLegProgress, unwrapLongitudes,
+} from "../plugin/astrbot_plugin_world_journey/pages/config-center/footprints-core.js";
 
 function feature(code) {
   return { type: "Feature", properties: { iso_a2: code }, geometry: { type: "Polygon", coordinates: [] } };
@@ -244,6 +249,72 @@ test("Canvas 2D 回退也画已到访国家省界，并只高亮当前已揭示�
     for (const collection of afterDone) {
       assert.deepEqual(collection.features.map((item) => item.properties.iso_3166_2), ["CN-SN", "CN-GS", "JP-13"]);
     }
+  } finally {
+    restore();
+  }
+});
+
+test("本地地球的滚轮上限提高到省级规格，复位仍回到全球视野", () => {
+  const { globe, restore } = setup();
+  try {
+    assert.ok(GLOBE_MAX_SCALE >= 2.5 && GLOBE_MAX_SCALE <= 4, "应比原来 1.9 放大到省级规格，但不到市级街道细节");
+    for (let index = 0; index < 40; index += 1) globe.zoomBy(1.1);
+    assert.equal(globe.scaleFactor, GLOBE_MAX_SCALE, "连续放大应停在该上限");
+    for (let index = 0; index < 60; index += 1) globe.zoomBy(0.9);
+    assert.equal(globe.scaleFactor, GLOBE_MIN_SCALE, "连续缩小仍应保留下限");
+    globe.zoomBy(0);
+    globe.zoomBy(-1);
+    assert.equal(globe.scaleFactor, GLOBE_MIN_SCALE, "无效倍率不应改变缩放");
+    globe.resetView();
+    assert.equal(globe.scaleFactor, 1, "复位视野应恢复全球大小");
+  } finally {
+    restore();
+  }
+});
+
+test("播放时自动放大到最大，并在画线阶段让球心始终跟随大圆弧线头", () => {
+  const { globe, restore } = setup();
+  try {
+    globe.setData(visitData(), playbackFrame("playing", 0, 0.05));
+    globe.scaleFactor = 1;
+    globe.rotation = [-15, -24, 0];
+    globe.lastFrameAt = 0;
+    globe.setFrame(playbackFrame("playing", 0, 0.05));
+    assert.equal(globe.scaleFactor, 1, "首帧没有时间差时不应瞬间跳变");
+    globe.lastFrameAt = performance.now() - 200;
+    globe.setFrame(playbackFrame("playing", 0, 0.05));
+    assert.ok(globe.scaleFactor > 1 && globe.scaleFactor <= GLOBE_MAX_SCALE, "播放帧应平滑放大");
+    for (let index = 0; index < 30; index += 1) {
+      globe.lastFrameAt = performance.now() - 200;
+      globe.setFrame(playbackFrame("playing", 0, 0.05));
+    }
+    assert.ok(Math.abs(globe.scaleFactor - GLOBE_MAX_SCALE) < 1e-6, "连续播放帧应收敛到最大省级缩放");
+
+    const follow = unwrapLongitudes(greatCircleLine(VISITS[0], VISITS[1], 64));
+    for (const progress of [0.3, 0.45]) {
+      const frame = playbackFrame("playing", 0, progress);
+      globe.lastFrameAt = performance.now() - 200;
+      globe.setFrame(frame);
+      const tip = pointAlongPath(follow, shownLegProgress(frame.level, progress));
+      assert.equal(globe.cameraForFrame(frame).follow, true, "画线阶段应使用线头跟随镜头");
+      assert.ok(Math.abs(globe.rotation[0] + tip[0]) < 1e-9, `经度应精确对准线头：${progress}`);
+      assert.ok(Math.abs(globe.rotation[1] + tip[1]) < 1e-9, `纬度应精确对准线头：${progress}`);
+    }
+    const paused = playbackFrame("paused", 0, 0.45);
+    globe.lastFrameAt = performance.now() - 200;
+    globe.setFrame(paused);
+    const heldTip = pointAlongPath(follow, shownLegProgress(paused.level, 0.45));
+    assert.ok(Math.abs(globe.rotation[0] + heldTip[0]) < 1e-9, "暂停时应停在当前线头位置");
+    assert.ok(Math.abs(globe.scaleFactor - GLOBE_MAX_SCALE) < 1e-6, "暂停不应改变已经放大的省级视野");
+
+    for (let index = 0; index < 30; index += 1) {
+      globe.lastFrameAt = performance.now() - 200;
+      globe.setFrame(playbackFrame("playing", 0, 0.7));
+    }
+    assert.ok(Math.abs(globe.rotation[0] + VISITS[1].lon) < 0.01, "画线完成后镜头应转向目的地");
+    assert.ok(Math.abs(globe.rotation[1] + VISITS[1].lat) < 0.01);
+    assert.ok(Math.abs(globe.scaleFactor - GLOBE_MAX_SCALE) < 1e-6, "播放全程保持最大省级缩放");
+    assert.equal(globe.cameraForFrame(playbackFrame("playing", 0, 0.7)).follow, false, "抵达放大阶段不应继续跟随线头");
   } finally {
     restore();
   }
