@@ -48,7 +48,7 @@ for (const [from, to] of [
 await build({
   stdin: {
     contents: [
-      "export { geoOrthographic, geoPath, geoGraticule10, geoInterpolate, geoContains, geoDistance, geoCircle, geoBounds, geoCentroid } from 'd3-geo';",
+      "export { geoOrthographic, geoEquirectangular, geoPath, geoGraticule10, geoInterpolate, geoContains, geoDistance, geoCircle, geoBounds, geoCentroid } from 'd3-geo';",
       "export { feature as topoFeature } from 'topojson-client';",
     ].join('\n'),
     resolveDir: root,

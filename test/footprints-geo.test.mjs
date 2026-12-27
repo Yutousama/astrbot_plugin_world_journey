@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { feature as topoFeature } from "topojson-client";
 import { geoBounds, geoContains } from "d3-geo";
 
@@ -87,4 +88,11 @@ test("托管的地图库、地球库和低清地球边界存在且可解码", ()
   const hasDiaoyu = cnCoords.some(([lon, lat]) => lon > 123 && lon < 125 && lat > 25.5 && lat < 26.2);
   assert.equal(hasSouthChinaSeaIslands, false, "南海诸岛应由虚线范围表达，不再逐个绘制小岛");
   assert.equal(hasDiaoyu, true, "CN 边界应保留钓鱼岛及其附属岛屿");
+});
+
+test("随包地理库导出 WebGL 地球底纹所需的等距圆柱投影", () => {
+  const base = join(root, "plugin/astrbot_plugin_world_journey/pages/config-center/vendor");
+  const sandbox = {};
+  runInNewContext(readFileSync(join(base, "world-journey-geo.js"), "utf8"), sandbox);
+  assert.equal(typeof sandbox.WorldJourneyGeo.geoEquirectangular, "function");
 });
