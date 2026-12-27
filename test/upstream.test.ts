@@ -70,14 +70,15 @@ test('上游工具清单：必需项与 1.x 新增项都还在', () => {
   assert.equal(names.size, 34, '上游工具声明含默认不注册的 11 个提示词管理工具');
 });
 
-test('上游面板清单：契约要的 now/album 在，1.x 新增的 mates/settings 也在', () => {
+test('上游面板清单：契约要的 now/album 在，mates/prompts 也在', () => {
   const panels = [...sourceText().matchAll(/id:\s*'([a-z]+)',\s*title:/g)].map((m) => m[1]!);
   for (const need of ['now', 'album', 'diary']) {
     assert.ok(panels.includes(need), `面板 ${need} 不见了（adapter/contract.ts assertWebUiShape 会拦）`);
   }
-  // mates = /journey_mates 的数据来源；settings 是 Coopani 专属，套壳明确不接（见 README）。
+  // mates = /journey_mates 的数据来源；prompts 是 2.15.14 起合并后的「生图与提示词」页
+  // （旧 settings 只保留为 invoke 别名），这也是 Coopani 专属页面，套壳明确不接（见 README）。
   assert.ok(panels.includes('mates'), 'mates 面板不见了，/journey_mates 的能力实测会假');
-  assert.ok(panels.includes('settings'), 'settings 面板出现变化，确认套壳是否仍不接');
+  assert.ok(panels.includes('prompts'), 'prompts 面板出现变化，确认套壳是否仍不接');
 });
 
 test('1.8.0 新增的数据表随包在场，且 photo.ts 仍导出套壳要的那两个函数', () => {

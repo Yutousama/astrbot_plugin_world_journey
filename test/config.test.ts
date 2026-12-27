@@ -137,3 +137,43 @@ test('1.8.0 新增的上游配置键已接到 AstrBot 表单', async () => {
     assert.ok(!py.includes(`"${legacy}":`), `${legacy} 还在映射 —— 它会压住固定 auto`);
   }
 });
+
+test('2.23.2 适配新增的旅程/生图/作息配置都接到表单，第三方项明确不收', async () => {
+  const snakeKeys = [
+    'depart_mode', 'return_home_mode', 'spot_scheduling_mode', 'weekday_spot_mode',
+    'wait_mode', 'wait_day_min_minutes', 'willingness_enabled', 'will_stay_floor',
+    'will_short', 'will_long', 'will_far', 'wake_hour', 'sleep_hour', 'breakfast_hour',
+    'lunch_hour', 'dinner_hour', 'image_enabled', 'offline_backfill_photo',
+    'update_notice_enabled', 'hub_url',
+  ];
+  const py = readFileSync(join(root, 'plugin', 'astrbot_plugin_world_journey', 'config_map.py'), 'utf8');
+  const block = /FIELD_MAP:\s*dict\[str,\s*str\]\s*=\s*\{([\s\S]*?)\n\}/.exec(py)?.[1] ?? '';
+  const schema = JSON.parse(
+    readFileSync(join(root, 'plugin', 'astrbot_plugin_world_journey', '_conf_schema.json'), 'utf8'),
+  ) as Record<string, unknown>;
+  const base = await defaults();
+  for (const snake of snakeKeys) {
+    assert.match(block, new RegExp(`^\\s*"${snake}":\\s*"[A-Za-z_][A-Za-z0-9_]*"`, 'm'), `${snake} 没进 FIELD_MAP`);
+    assert.ok(snake in schema, `${snake} 没进 _conf_schema.json`);
+  }
+  // 上游新字段映射到存在的默认键（漏改名字会静默失效）。
+  for (const engineKey of [
+    'departMode', 'returnHomeMode', 'spotSchedulingMode', 'weekdaySpotMode', 'waitMode',
+    'waitDayMinMinutes', 'willingnessEnabled', 'willStayFloor', 'willShort', 'willLong', 'willFar',
+    'wakeHour', 'sleepHour', 'breakfastHour', 'lunchHour', 'dinnerHour', 'imageEnabled',
+    'offlineBackfillPhoto', 'updateNoticeEnabled', 'hubUrl',
+  ]) {
+    assert.ok(engineKey in base, `上游 defaults 里没有 ${engineKey}`);
+  }
+  // 旧的点头开关从表单退场；它的迁移由 Python config_map 单测守卫。
+  assert.equal('ask_before_depart' in schema, false);
+  assert.doesNotMatch(block, /^\s*"ask_before_depart":\s*"/m);
+  // 提示词中心是外部发布包（Coopani 面板）能力，不暴露给 AstrBot 用户。
+  assert.equal('image_prompt_source' in schema, false);
+  assert.doesNotMatch(block, /^\s*"image_prompt_source":/m);
+  assert.ok(py.includes('"imagePromptSource": "builtin"'));
+  assert.equal('auto_accept_invites' in schema, true);
+  const autoInvite = schema.auto_accept_invites as { type?: string; default?: unknown };
+  assert.equal(autoInvite.type, 'bool');
+  assert.equal(autoInvite.default, true);
+});

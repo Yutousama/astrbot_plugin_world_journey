@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { companionFromState, composeCompanionReference } from '../adapter/companion-photo.ts';
@@ -152,6 +152,11 @@ test('点头/回程桥接：没有在等批时明确拒绝；在路上能叫她�
     const back = await bridge.returnHome();
     assert.equal(back.ok, true);
     assert.ok(bridge.events.recent(30).some((e) => e.type === 'journey.depart'));
+    // 上游 2.22.0 默认 returnHomeMode=ask；旧的无 mode 面板调用会边回家边留下
+    // pendingReturnChoice。现在必须显式传 mode，state 里不能残留待选问答。
+    const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as Record<string, unknown>;
+    assert.equal(state.phase, 'home');
+    assert.equal(state.pendingReturnChoice ?? null, null);
 
     // 能力实测：当前 raw 真有这些能力，health 应如实上报（壳的版本闸信这个）。
     const caps = bridge.capabilities();
@@ -335,4 +340,165 @@ test('名字清洗：控制字符与零宽剔干净、连续空白压一个、�
   assert.equal(normalizeBotName(`${soft}鱼`), '鱼');
   assert.equal(normalizeBotName('a\r\nb'), 'a b');
   assert.equal(normalizeBotName('一'.repeat(40)).length, 24);
+});
+
+test('工具面屏蔽不适配的第三方引导，并拦截跨城包车', async () => {
+  const bridge = makeBridge(tempDir());
+  await bridge.start();
+  try {
+    const tools = bridge.tools();
+    const go = tools.find((tool) => tool.name === 'journey_go_to');
+    const mode = ((go?.parameters.properties as Record<string, { description?: string }> | undefined)?.mode);
+    assert.ok(mode);
+    assert.equal(mode.description?.includes('跨城包车'), false);
+    for (const tool of tools) {
+      const text = JSON.stringify(tool);
+      assert.equal(text.includes('life_photo'), false, `${tool.name} 还在推荐 life_photo`);
+      assert.equal(text.includes('Simulated Fish Life'), false, `${tool.name} 还在提 Life`);
+      assert.equal(text.includes('life side'), false, `${tool.name} 还在提 life side`);
+      assert.equal(text.includes('Life outfit'), false, `${tool.name} 还在提 Life outfit`);
+    }
+    const blocked = await bridge.callTool('journey_go_to', { city: '成都', mode: '跨城包车' });
+    assert.equal(blocked.isError, true);
+    assert.match(blocked.text, /鱼鱼出行/);
+    assert.equal((await bridge.snapshot()).mode, 'home');
+    assert.equal(bridge.capabilities().photoPrompt, true);
+  } finally {
+    await bridge.stop();
+  }
+});
+
+test('共同行程桥接：通过上游 ownerPlan 方法增删，快照立即可见', async () => {
+  const bridge = makeBridge(tempDir());
+  await bridge.start();
+  try {
+    assert.deepEqual((await bridge.snapshot()).ownerPlans ?? [], []);
+    const added = await bridge.ownerPlanAdd({ city: '成都', days: 3, spot: '看熊猫', note: '想吃火锅' });
+    assert.equal(added.ok, true, added.reason);
+    const rows = added.snapshot?.ownerPlans ?? [];
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.cityName, '成都');
+    assert.equal(rows[0]?.days, 3);
+    assert.equal(rows[0]?.spot, '看熊猫');
+    assert.equal(rows[0]?.note, '想吃火锅');
+    const removed = await bridge.ownerPlanRemove(rows[0]!.id);
+    assert.equal(removed.ok, true, removed.reason);
+    assert.deepEqual(removed.snapshot?.ownerPlans ?? [], []);
+    const bad = await bridge.ownerPlanAdd({ city: '这不是一个真实城市', days: 1 });
+    assert.equal(bad.ok, false);
+    assert.match(String(bad.reason), /城市表/);
+  } finally {
+    await bridge.stop();
+  }
+});
+
+/**
+ * 把存档改到「停留在某座城、日程里排着住处」的状态再启动。
+ * 回到出发城市却还停在 staying 是真实出现过的存档形状（于是日程还住酒店）。
+ */
+async function bridgeStayingAt(dir: string, cityId: string): Promise<RawBridge> {
+  const first = makeBridge(dir);
+  await first.start();
+  await first.stop();
+  const statePath = join(dir, 'state.json');
+  const state = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+  const past = new Date(T0.getTime() - 86_400_000).toISOString();
+  Object.assign(state, {
+    phase: 'staying', hereId: cityId, homeId: 'lanzhou', tripHomeId: 'lanzhou',
+    tripStartedAt: past, stayStartedAt: past, tripId: 'trip-probe',
+    returning: false, tripVisited: [cityId], restingUntil: null, homeAt: null,
+  });
+  writeFileSync(statePath, JSON.stringify(state));
+  const bridge = makeBridge(dir);
+  await bridge.start();
+  return bridge;
+}
+
+test('停留在「从哪儿出发」的城市：聊天注入和 journey_now 都标记为回家', async () => {
+  const bridge = await bridgeStayingAt(tempDir(), 'lanzhou');
+  try {
+    const snap = await bridge.snapshot();
+    assert.equal(snap.mode, 'staying');
+    assert.equal(snap.place.name, '兰州');
+    assert.ok(snap.lodging, '这个存档形状里日程还排着酒店，正好覆盖“回家了还住酒店”');
+
+    const prompt = bridge.prompt();
+    assert.deepEqual(prompt.missing, []);
+    assert.ok(prompt.text.includes('【回家】'));
+    assert.ok(prompt.text.includes('现在：回家｜兰州'));
+    assert.ok(prompt.text.includes('今晚住：'));
+    assert.ok(prompt.text.includes('先承认这是回家'));
+    assert.ok(prompt.text.includes('**你的家在 兰州**'));
+    assert.equal(prompt.text.includes('**身体基准在 兰州**'), false);
+    assert.equal(prompt.text.includes('只是出发地'), false);
+    assert.ok(prompt.text.includes('| `journey.home` | 回家了'));
+    assert.equal(bridge.promptVars()['journey.status'], '回家｜兰州');
+    assert.ok(bridge.now().startsWith('【回家】'));
+
+    const nowTool = await bridge.callTool('journey_now', {});
+    assert.equal(nowTool.isError, undefined);
+    assert.ok(nowTool.text.startsWith('【回家】'));
+    assert.ok(nowTool.text.includes('今晚住：'));
+    assert.ok(nowTool.text.includes('就是「从哪儿出发」的家——兰州'));
+  } finally {
+    await bridge.stop();
+  }
+});
+
+test('停在与「从哪儿出发」不同的城市：不标记回家，状态保持上游原文', async () => {
+  const bridge = await bridgeStayingAt(tempDir(), 'chengdu');
+  try {
+    const snap = await bridge.snapshot();
+    assert.equal(snap.mode, 'staying');
+    assert.equal(snap.place.name, '成都');
+
+    const prompt = bridge.prompt();
+    assert.equal(prompt.text.includes('【回家】'), false);
+    assert.equal(prompt.text.includes('【回家路上】'), false);
+    assert.equal(prompt.text.includes('回家｜'), false);
+    assert.equal(bridge.promptVars()['journey.status'], '在目的地｜成都');
+    assert.equal(bridge.now().includes('【回家】'), false);
+    // 不在家也仍然知道家在哪儿、别拿它编出生地。
+    assert.ok(prompt.text.includes('**你的家在 兰州**'));
+    const nowTool = await bridge.callTool('journey_now', {});
+    assert.equal(nowTool.text.includes('【回家】'), false);
+    assert.ok(nowTool.text.includes('成都'));
+  } finally {
+    await bridge.stop();
+  }
+});
+
+test('正在回「从哪儿出发」的城市：在途也标记为回家路上', async () => {
+  const dir = tempDir();
+  const bridge = makeBridge(dir);
+  await bridge.start();
+  try {
+    const depart = await bridge.depart();
+    assert.equal(depart.ok, true);
+    const traveling = await bridge.snapshot();
+    assert.equal(traveling.mode, 'traveling');
+    const to = (traveling.leg as { to?: string }).to ?? '';
+    assert.ok(to && to !== '兰州', '先随机走到一座别的城');
+
+    // 把「从哪儿出发」改成她正在去的那座城：此刻的目的地正是家。
+    writeFileSync(join(dir, 'engine-config.json'), JSON.stringify({ engine: { homeCity: to } }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(bridge.reloadConfig(), true);
+
+    const snap = await bridge.snapshot();
+    assert.equal(snap.mode, 'traveling');
+    assert.equal(snap.home, to);
+    assert.equal((snap.leg as { to?: string }).to, to);
+    const prompt = bridge.prompt();
+    assert.ok(prompt.text.includes('【回家路上】'));
+    assert.ok(prompt.text.includes('这是回家，不是去'));
+    assert.ok(prompt.text.includes(`现在：回家路上｜兰州 → ${to}`));
+    assert.ok(prompt.text.includes(`**你的家在 ${to}**`));
+    assert.equal(prompt.text.includes('【回家】'), false);
+    const nowTool = await bridge.callTool('journey_now', {});
+    assert.ok(nowTool.text.startsWith('【回家路上】'));
+    assert.ok(nowTool.text.includes('这是回家，不是去'));
+  } finally {
+    await bridge.stop();
+  }
 });

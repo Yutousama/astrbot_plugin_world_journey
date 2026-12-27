@@ -50,6 +50,18 @@ test('sidecar：鉴权、状态、工具、提示词、事件、动作、媒体�
     assert.equal(status.body.place.name, '兰州');
     assert.ok(status.body.now.includes('兰州'));
 
+    const ownerAdded = await postJson('/api/owner-plan/add', { city: '成都', days: 3, spot: '看熊猫' });
+    assert.equal(ownerAdded.status, 200);
+    assert.equal(ownerAdded.body.snapshot?.ownerPlans?.[0]?.cityName, '成都');
+    const ownerId = String(ownerAdded.body.snapshot?.ownerPlans?.[0]?.id ?? '');
+    assert.ok(ownerId);
+    const ownerBad = await postJson('/api/owner-plan/add', { city: '没有这座城' });
+    assert.equal(ownerBad.status, 409);
+    assert.equal(ownerBad.body.ok, false);
+    const ownerRemoved = await postJson('/api/owner-plan/remove', { id: ownerId });
+    assert.equal(ownerRemoved.status, 200);
+    assert.deepEqual(ownerRemoved.body.snapshot?.ownerPlans ?? [], []);
+
     const prompt = await fetch(base + '/api/prompt', { headers });
     assert.equal(prompt.status, 200);
     assert.equal((await prompt.text()).includes('{{'), false);

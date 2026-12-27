@@ -22,6 +22,18 @@
 - amaro 的 `dist/` 里同时打包了 SWC 的 WebAssembly 产物，遵循 Apache-2.0
   （见 `engine/amaro/LICENSE`，Copyright 2024 SWC contributors）。
 
+## 足迹页的浏览器依赖与低清地球边界
+
+- [MapLibre GL JS 5.x](https://github.com/maplibre/maplibre-gl-js)（BSD-3-Clause）：随包放在
+  `pages/config-center/vendor/maplibre/`，许可全文为同目录的 `LICENSE.txt`；只在已配置瓦片地图时按需加载。
+- [d3-geo](https://github.com/d3/d3-geo)（ISC）与 [topojson-client](https://github.com/topojson/topojson-client)
+  （BSD-3-Clause）：压缩合并在 `pages/config-center/vendor/world-journey-geo.js`，用于本地 Canvas 地球的正交投影、
+  大圆和 TopoJSON 解码。两者的源码与许可来自对应 npm 开发依赖。
+- 低清地球边界 `pages/config-center/vendor/world-110m.topo.json` 来自兼容地图服务的标准国家边界数据：
+  Natural Earth 1:10m Cultural Vectors（公共领域），按中国标准国界合并整理，并按球面三角面积保留轮廓折点后随包保存。边界仅用于本地地球点亮，不替代标准地图；
+  样式中的正式国界和行政区仍由用户配置的地图服务提供。重新生成与离线刷新脚本、固定版本和校验值见
+  `scripts/build-footprint-assets.mjs`、`pages/config-center/vendor/assets.json`。
+
 ## 本项目
 
 - AstrBot 套壳、插件与脚本由 **yutou** 维护，MIT。

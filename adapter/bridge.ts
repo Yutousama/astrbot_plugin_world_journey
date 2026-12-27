@@ -23,7 +23,10 @@ import { EventLog, type EventRecord } from './events.ts';
 import { RawHost, SILENT_LOGGER, withHostFallback, type Logger } from './host.ts';
 import { PhotoEventTracker } from './photo-events.ts';
 import { LocalMediaStore } from './media.ts';
-import { buildPrompt, sanitizePlatformText } from './prompt.ts';
+import {
+  buildPrompt, detectHomecoming, markHomecomingVars, sanitizePlatformText,
+  type Homecoming,
+} from './prompt.ts';
 import {
   describeShape, generateReportPhoto,
   installPhotoProxy, modelShapeHint,
@@ -114,6 +117,43 @@ export function normalizeBotName(raw: string | null | undefined): string {
     .trim()
     .slice(0, PET_NAME_LIMIT);
   return cleaned || DEFAULT_BOT_NAME;
+}
+
+/** 与上游 `isCrossCityCharterWord()` 同口径：跨城包车只由鱼鱼出行接单，AstrBot 不接。 */
+const CROSS_CITY_CHARTER_WORD_RE = /(?:跨城)?包车|cross[\s_-]*city[\s_-]*charter|\bcharter\b/i;
+
+/**
+ * AstrBot 没有 Life / 鱼鱼出行，工具描述里不能留下引导模型调用它们的句子。
+ * 只改展示给模型的 description，不改参数名、枚举值或上游 handler。
+ */
+export function sanitizePlatformToolText(value: string): string {
+  return value
+    .replace(/; when at home and Simulated Fish Life is active, use life_photo instead/g, '')
+    .replace(/ \(syncs with Life outfit\)/g, '')
+    .replace(/, and restores satiety on the life side/g, '')
+    .replace(/跨城包车[\/、]?/g, '')
+    .replace(/cross[\s_-]*city[\s_-]*charter[\/,、]?/gi, '')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
+function sanitizeSchemaForAstrBot(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeSchemaForAstrBot);
+  if (!value || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = key === 'description' && typeof child === 'string'
+      ? sanitizePlatformToolText(child)
+      : sanitizeSchemaForAstrBot(child);
+  }
+  return out;
+}
+
+function sanitizeToolDeclForAstrBot(tool: RawToolDecl): RawToolDecl {
+  return {
+    ...tool,
+    description: sanitizePlatformToolText(String(tool.description ?? '')),
+    parameters: sanitizeSchemaForAstrBot(tool.parameters) as Record<string, unknown>,
+  };
 }
 
 function readLocalNowPlaying(dataDir: string): { title: string; artist: string; at: number } | null {
@@ -289,22 +329,40 @@ export class RawBridge {
   }
 
   now(): string {
-    const vars = this.w().envPromptVars();
-    return sanitizePlatformText(String(vars['journey.now'] ?? ''));
+    return sanitizePlatformText(String(this.promptVars()['journey.now'] ?? ''));
   }
 
   promptVars(): Record<string, string> {
-    return this.w().envPromptVars();
+    return markHomecomingVars(this.w().envPromptVars(), this.homecoming());
   }
 
   prompt(): { text: string; missing: string[]; path: string; warnings: string[] } {
     return buildPrompt(this.promptVars(), this.promptPath ?? join(this.rawDir, 'ENV_PROMPT.md'));
   }
 
+  /**
+   * 此刻是否在回家（或正回家路上）。
+   *
+   * 上游状态里，她回到「从哪儿出发」那座城市时若还停在 staying（日程里住酒店），
+   * `journey.status` 只会写「在目的地｜X」——模型看到住酒店就不承认这是回家。
+   * 这里用上游公开的 uiSnapshot() 取此刻城市 / 家 / 在途目的地，交给提示词打标记。
+   * uiSnapshot 不在了或抛错时安静退回不标记，不影响提示词本身。
+   */
+  private homecoming(): Homecoming | null {
+    try {
+      const world = this.w() as JourneyWorldType & { uiSnapshot?: () => unknown };
+      if (typeof world.uiSnapshot !== 'function') return null;
+      return detectHomecoming(world.uiSnapshot());
+    } catch {
+      return null;
+    }
+  }
+
   tools(): RawToolDecl[] {
     const tools = this.w().tools();
-    if (text(this.cfg?.imageProtocol).toLowerCase() === 'comfyui') return tools;
-    return tools.map((tool) => {
+    const safeTools = tools.map(sanitizeToolDeclForAstrBot);
+    if (text(this.cfg?.imageProtocol).toLowerCase() === 'comfyui') return safeTools;
+    return safeTools.map((tool) => {
       if (tool.name !== 'journey_photo') return tool;
       const properties = record(tool.parameters.properties);
       return {
@@ -323,10 +381,27 @@ export class RawBridge {
   }
 
   async callTool(name: string, args: unknown): Promise<ToolResult> {
+    return this.markHomecomingToolResult(name, await this.callToolRaw(name, args));
+  }
+
+  /** `journey_now` 也是她每回合看的「现状」；回家时与聊天注入同一口径。 */
+  private markHomecomingToolResult(name: string, result: ToolResult): ToolResult {
+    if (name !== 'journey_now' || result.isError || !this.homecoming()) return result;
+    const marked = sanitizePlatformText(String(this.promptVars()['journey.now'] ?? ''));
+    return marked ? { ...result, text: marked } : result;
+  }
+
+  private async callToolRaw(name: string, args: unknown): Promise<ToolResult> {
     const tool = this.w().tools().find((t) => t.name === name);
     if (!tool) return { text: `没有这个工具：${name}`, isError: true };
     try {
       const input = record(args);
+      if (name === 'journey_go_to' && CROSS_CITY_CHARTER_WORD_RE.test(text(input.mode))) {
+        return {
+          text: 'AstrBot 没有安装鱼鱼出行，不能跨城包车；请改用高铁、飞机、自驾、轮船、步行等交通方式。',
+          isError: true,
+        };
+      }
       if (name !== 'journey_photo' || input.__journeyLlmPhoto !== true) {
         if (name === 'journey_photo' && (input.view === 'sky' || input.subject === 'sky')) {
           const scene: CompanionPhotoContext = { cast: 'scene', collage: false, roleDescription: '' };
@@ -456,11 +531,39 @@ export class RawBridge {
     }
   }
 
-  /** 叫她回来（上游面板「回来」按钮；`journey_return_home` 工具走的是同一条腿）。 */
-  async returnHome(): Promise<BridgeResult> {
+  /**
+   * 叫她回来（上游面板「回来」按钮；`journey_return_home` 工具走的是同一条腿）。
+   *
+   * 上游 2.23.2 在 `returnHomeMode=ask`、又不传 mode 时，会一边写入待选问答、
+   * 一边按「被叫回」立即到家，留下永远清不掉的 `pendingReturnChoice`。
+   * 这里必须带明确 mode：默认 instant（「叫她回来」= 立刻回家），由 Python 命令
+   * 按配置/用户选择传 travel 或 instant。
+   */
+  async returnHome(mode: 'travel' | 'instant' = 'instant'): Promise<BridgeResult> {
     try {
-      const snapshot = await this.ui.invoke('now', 'returnHome', []) as UiSnapshot;
+      const snapshot = await this.ui.invoke('now', 'returnHome', [mode]) as UiSnapshot;
       return { ok: true, text: this.now(), snapshot };
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** 共同行程：只能通过上游面板方法写入，不直接动 state.json。 */
+  async ownerPlanAdd(input: {
+    city: string; days?: number; spot?: string; note?: string; source?: 'owner' | 'both';
+  }): Promise<BridgeResult> {
+    try {
+      const snapshot = await this.ui.invoke('now', 'ownerPlanAdd', [input]) as UiSnapshot;
+      return { ok: true, text: '已加入共同行程。', snapshot };
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async ownerPlanRemove(id: string): Promise<BridgeResult> {
+    try {
+      const snapshot = await this.ui.invoke('now', 'ownerPlanRemove', [{ id }]) as UiSnapshot;
+      return { ok: true, text: '已从共同行程移除。', snapshot };
     } catch (e) {
       return { ok: false, reason: e instanceof Error ? e.message : String(e) };
     }
@@ -519,6 +622,7 @@ export class RawBridge {
       // 1.0.7 / 1.0.9：拍照的「怎么拍」(`focus`) 与「她自己写的画面」(`describe`)。
       answer.photoFocus = 'focus' in props;
       answer.photoDescribe = 'describe' in props;
+      answer.photoPrompt = 'prompt' in props;
       // 1.x 的新工具：指令侧只需要「上游有没有这个能力」这一件事，参数细节交给上游报错。
       answer.planChange = names.has('journey_plan_change');
       answer.setSlot = names.has('journey_set_slot');

@@ -25,6 +25,15 @@ export interface UiPhoto {
 /** 路线项：原样透传。 */
 export type UiLeg = Record<string, unknown>;
 export type UiTimelineItem = Record<string, unknown>;
+/** 上游 2.15.10 起的「共同行程」意向（只读展示；增删走 now 面板方法）。 */
+export interface UiOwnerPlan {
+  readonly id: string;
+  readonly cityName: string;
+  readonly days: number;
+  readonly spot?: string;
+  readonly note?: string;
+  readonly source?: string;
+}
 /** UI 快照：只声明套壳实际读取的字段，其余透传。 */
 export interface UiSnapshot {
   readonly dateKey: string;
@@ -35,6 +44,7 @@ export interface UiSnapshot {
   readonly diary: { readonly days: number; readonly [key: string]: unknown };
   readonly photos: readonly UiPhoto[];
   readonly wishes: readonly string[];
+  readonly ownerPlans?: readonly UiOwnerPlan[];
   readonly [key: string]: unknown;
 }
 
@@ -100,4 +110,3 @@ export async function loadRaw(root = rawRoot()): Promise<RawModule> {
     JOURNEY_ID: typeof config.JOURNEY_ID === 'string' ? config.JOURNEY_ID : 'journey',
   };
 }
-

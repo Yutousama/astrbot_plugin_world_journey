@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runSimulation } from '../adapter/sim.ts';
 import { pauseTimers } from '../adapter/compat/private.ts';
@@ -11,8 +11,13 @@ const LOCK_VERSION = (readJson(join(process.cwd(), 'upstream.lock.json')) as { v
 
 test('3 天模拟跑通，事件覆盖出发/到达/跨天，无重复 key', async () => {
   const dir = tempDir();
+  // 上游 2.22.0 起默认 departMode=pet_decide（只提醒、不自行买票发车）。
+  // 这条冒烟要覆盖出发/到达，显式用旧行为 auto；默认模式由产品适配另测。
+  const configPath = join(dir, 'sim-config.json');
+  writeFileSync(configPath, JSON.stringify({ engine: { departMode: 'auto' } }), 'utf8');
   const report = await runSimulation({
     dataDir: dir,
+    configPath,
     days: 3,
     speed: 24,
     seed: 7,

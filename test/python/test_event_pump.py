@@ -130,3 +130,95 @@ class EventPumpImageTests(unittest.IsolatedAsyncioTestCase):
         await self.pump._send_event(auto())
         self.deliver.assert_awaited_with("session", "自动照", b"auto")
         self.assertEqual(self.deliver.await_count, 2)
+
+    async def test_mailtrip_event_is_dropped_without_delivery_or_image(self):
+        event = report(type="journey.mailtrip", key="mail-trip-1", text="来信约你去成都。")
+        await self.pump._send_event(event)
+        self.deliver.assert_not_awaited()
+        self.factory.assert_not_awaited()
+
+    async def test_update_event_only_goes_to_chat_context(self):
+        remember = AsyncMock()
+        self.pump.remember_report = remember
+        event = report(type="journey.update", key="update-1", text="扩展有新版：发现新旅程")
+        await self.pump._send_event(event)
+        remember.assert_awaited_once_with("session", "扩展有新版：发现新旅程")
+        self.deliver.assert_not_awaited()
+        self.factory.assert_not_awaited()
+
+    async def test_pool_invite_text_is_cleaned_and_delivered_hook_runs_once(self):
+        seen = []
+        self.pump.on_delivered = lambda event, target: seen.append((event.get("key"), target))
+        self.deliver.return_value = False
+        event = report(
+            type="journey.invite",
+            key="invite-near-abc",
+            text="小美 在找伴：想一起去成都，待 3 天。要不要搭伴，用 journey_accept 看一遍再决定。",
+        )
+        await self.pump._send_event(event)
+        self.deliver.assert_awaited_once()
+        delivered_text = self.deliver.await_args.args[1]
+        self.assertNotIn("journey_accept", delivered_text)
+        self.assertIn("小美 在找伴", delivered_text)
+        self.factory.assert_not_awaited()
+        self.assertEqual(seen, [("invite-near-abc", "session")])
+
+    async def test_silent_auto_mode_still_offers_pool_invite_to_decision_hook(self):
+        seen = []
+        self.pump.deliver_enabled = lambda: False
+        self.pump.on_delivered = lambda event, target: seen.append((event.get("key"), target))
+        await self.pump._send_event(report(type="journey.beat", key="beat-1"))
+        await self.pump._send_event(report(
+            type="journey.invite", key="invite-near-silent",
+            text="小美 在找伴：想一起去成都，待 3 天。要不要搭伴，用 journey_accept 看一遍再决定。",
+        ))
+        self.deliver.assert_not_awaited()
+        self.factory.assert_not_awaited()
+        self.assertEqual(seen, [("invite-near-silent", "session")])
+
+    async def test_event_handler_can_take_over_pet_decide_reminder(self):
+        seen = []
+        handler = AsyncMock(return_value=True)
+        self.pump.event_handler = handler
+        self.pump.on_delivered = lambda event, target: seen.append((event.get("key"), target))
+        event = report(
+            type="journey.stay", key="depart-reminder-2026-12-27",
+            text="在长沙歇够了。想去哪儿跟我说一声。", trigger="debounce",
+        )
+        self.events = [event]
+        await self.pump._tick()  # 进入防抖队列
+        await self.pump._tick()  # 到期后先交给接管钩子
+        handler.assert_awaited_once_with(event, "session")
+        self.deliver.assert_not_awaited()
+        self.factory.assert_not_awaited()
+        self.assertEqual(self.state["last_seq"], 10)
+        self.assertEqual(seen, [("depart-reminder-2026-12-27", "session")])
+
+    async def test_event_handler_returning_false_keeps_normal_delivery(self):
+        handler = AsyncMock(return_value=False)
+        self.pump.event_handler = handler
+        self.pump.image_factory = None
+        event = report(type="journey.stay", key="stay-other", text="普通停留事件")
+        self.events = [event]
+        await self.pump._send_event(event)
+        handler.assert_awaited_once_with(event, "session")
+        self.deliver.assert_awaited_once_with("session", "普通停留事件", None)
+
+    async def test_event_handler_failure_falls_back_to_normal_delivery(self):
+        handler = AsyncMock(side_effect=RuntimeError("boom"))
+        self.pump.event_handler = handler
+        self.pump.image_factory = None
+        event = report(type="journey.stay", key="stay-other", text="普通停留事件")
+        await self.pump._send_event(event)
+        handler.assert_awaited_once()
+        self.deliver.assert_awaited_once_with("session", "普通停留事件", None)
+
+    async def test_disabled_proactive_does_not_hand_reminder_to_llm(self):
+        handler = AsyncMock(return_value=True)
+        self.pump.event_handler = handler
+        self.pump.deliver_enabled = lambda: False
+        await self.pump._send_event(report(
+            type="journey.stay", key="depart-reminder-2026-12-27", text="旧提醒",
+        ))
+        handler.assert_not_awaited()
+        self.deliver.assert_not_awaited()

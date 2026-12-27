@@ -1,0 +1,1608 @@
+{
+  "version": 1,
+  "generatedFrom": "configured admin1 boundary",
+  "cities": {
+    "lanzhou": {
+      "admin1": "CN-GS",
+      "admin1_name": "甘肃省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xining": {
+      "admin1": "CN-QH",
+      "admin1_name": "青海省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yinchuan": {
+      "admin1": "CN-NX",
+      "admin1_name": "宁夏回族自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xian": {
+      "admin1": "CN-SN",
+      "admin1_name": "陕西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "hanzhong": {
+      "admin1": "CN-SN",
+      "admin1_name": "陕西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yanan": {
+      "admin1": "CN-SN",
+      "admin1_name": "陕西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "huashan": {
+      "admin1": "CN-SN",
+      "admin1_name": "陕西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "baoji": {
+      "admin1": "CN-SN",
+      "admin1_name": "陕西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "tianshui": {
+      "admin1": "CN-GS",
+      "admin1_name": "甘肃省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "zhangye": {
+      "admin1": "CN-GS",
+      "admin1_name": "甘肃省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "jiayuguan": {
+      "admin1": "CN-GS",
+      "admin1_name": "甘肃省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "dunhuang": {
+      "admin1": "CN-GS",
+      "admin1_name": "甘肃省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "geermu": {
+      "admin1": "CN-QH",
+      "admin1_name": "青海省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "aletai": {
+      "admin1": "CN-XJ",
+      "admin1_name": "新疆维吾尔自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "wulumuqi": {
+      "admin1": "CN-XJ",
+      "admin1_name": "新疆维吾尔自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "kashi": {
+      "admin1": "CN-XJ",
+      "admin1_name": "新疆维吾尔自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "lasa": {
+      "admin1": "CN-XZ",
+      "admin1_name": "西藏自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "linzhi": {
+      "admin1": "CN-XZ",
+      "admin1_name": "西藏自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "beijing": {
+      "admin1": "CN-BJ",
+      "admin1_name": "北京市",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "tianjin": {
+      "admin1": "CN-TJ",
+      "admin1_name": "天津市",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "shijiazhuang": {
+      "admin1": "CN-HE",
+      "admin1_name": "河北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "qinhuangdao": {
+      "admin1": "CN-HE",
+      "admin1_name": "河北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "chengde": {
+      "admin1": "CN-HE",
+      "admin1_name": "河北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "datong": {
+      "admin1": "CN-SX",
+      "admin1_name": "山西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "taiyuan": {
+      "admin1": "CN-SX",
+      "admin1_name": "山西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "pingyao": {
+      "admin1": "CN-SX",
+      "admin1_name": "山西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "huhehaote": {
+      "admin1": "CN-NM",
+      "admin1_name": "内蒙古自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "hailaer": {
+      "admin1": "CN-NM",
+      "admin1_name": "内蒙古自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "shenyang": {
+      "admin1": "CN-LN",
+      "admin1_name": "辽宁省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "dalian": {
+      "admin1": "CN-LN",
+      "admin1_name": "辽宁省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "changchun": {
+      "admin1": "CN-JL",
+      "admin1_name": "吉林省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "haerbin": {
+      "admin1": "CN-HL",
+      "admin1_name": "黑龙江省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "mohe": {
+      "admin1": "CN-HL",
+      "admin1_name": "黑龙江省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "shanghai": {
+      "admin1": "CN-SH",
+      "admin1_name": "上海市",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "nanjing": {
+      "admin1": "CN-JS",
+      "admin1_name": "江苏省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xuzhou": {
+      "admin1": "CN-JS",
+      "admin1_name": "江苏省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "suzhou": {
+      "admin1": "CN-JS",
+      "admin1_name": "江苏省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "wuxi": {
+      "admin1": "CN-JS",
+      "admin1_name": "江苏省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "changshu": {
+      "admin1": "CN-JS",
+      "admin1_name": "江苏省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yangzhou": {
+      "admin1": "CN-JS",
+      "admin1_name": "江苏省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "hangzhou": {
+      "admin1": "CN-ZJ",
+      "admin1_name": "浙江省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "shaoxing": {
+      "admin1": "CN-ZJ",
+      "admin1_name": "浙江省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "ningbo": {
+      "admin1": "CN-ZJ",
+      "admin1_name": "浙江省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "zhoushan": {
+      "admin1": "CN-ZJ",
+      "admin1_name": "浙江省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "wenzhou": {
+      "admin1": "CN-ZJ",
+      "admin1_name": "浙江省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "hefei": {
+      "admin1": "CN-AH",
+      "admin1_name": "安徽省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "huangshan": {
+      "admin1": "CN-AH",
+      "admin1_name": "安徽省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "fuzhou": {
+      "admin1": "CN-FJ",
+      "admin1_name": "福建省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xiamen": {
+      "admin1": "CN-FJ",
+      "admin1_name": "福建省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "quanzhou": {
+      "admin1": "CN-FJ",
+      "admin1_name": "福建省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "putian": {
+      "admin1": "CN-FJ",
+      "admin1_name": "福建省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "nanchang": {
+      "admin1": "CN-JX",
+      "admin1_name": "江西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "jingdezhen": {
+      "admin1": "CN-JX",
+      "admin1_name": "江西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "ganzhou": {
+      "admin1": "CN-JX",
+      "admin1_name": "江西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "wuyuan": {
+      "admin1": "CN-JX",
+      "admin1_name": "江西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "jinan": {
+      "admin1": "CN-SD",
+      "admin1_name": "山东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "qingdao": {
+      "admin1": "CN-SD",
+      "admin1_name": "山东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yantai": {
+      "admin1": "CN-SD",
+      "admin1_name": "山东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "weihai": {
+      "admin1": "CN-SD",
+      "admin1_name": "山东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "qufu": {
+      "admin1": "CN-SD",
+      "admin1_name": "山东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "taian": {
+      "admin1": "CN-SD",
+      "admin1_name": "山东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "zhengzhou": {
+      "admin1": "CN-HA",
+      "admin1_name": "河南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xinxiang": {
+      "admin1": "CN-HA",
+      "admin1_name": "河南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "luoyang": {
+      "admin1": "CN-HA",
+      "admin1_name": "河南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "wuhan": {
+      "admin1": "CN-HB",
+      "admin1_name": "湖北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xiaogan": {
+      "admin1": "CN-HB",
+      "admin1_name": "湖北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yichang": {
+      "admin1": "CN-HB",
+      "admin1_name": "湖北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "dangyang": {
+      "admin1": "CN-HB",
+      "admin1_name": "湖北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xiangyang": {
+      "admin1": "CN-HB",
+      "admin1_name": "湖北省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "changsha": {
+      "admin1": "CN-HN",
+      "admin1_name": "湖南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "zhangjiajie": {
+      "admin1": "CN-HN",
+      "admin1_name": "湖南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yueyang": {
+      "admin1": "CN-HN",
+      "admin1_name": "湖南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "guangzhou": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "foshan": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "shenzhen": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "dongguan": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "zhuhai": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "shaoguan": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "zhanjiang": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "nanning": {
+      "admin1": "CN-GX",
+      "admin1_name": "广西壮族自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "guilin": {
+      "admin1": "CN-GX",
+      "admin1_name": "广西壮族自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "liuzhou": {
+      "admin1": "CN-GX",
+      "admin1_name": "广西壮族自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "beihai": {
+      "admin1": "CN-GX",
+      "admin1_name": "广西壮族自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "haikou": {
+      "admin1": "CN-HI",
+      "admin1_name": "海南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "sanya": {
+      "admin1": "CN-HI",
+      "admin1_name": "海南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "chengdu": {
+      "admin1": "CN-SC",
+      "admin1_name": "四川省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "chongqing": {
+      "admin1": "CN-CQ",
+      "admin1_name": "重庆市",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "jiuzhaigou": {
+      "admin1": "CN-SC",
+      "admin1_name": "四川省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "daochengyading": {
+      "admin1": "CN-SC",
+      "admin1_name": "四川省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "kunming": {
+      "admin1": "CN-YN",
+      "admin1_name": "云南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "dali": {
+      "admin1": "CN-YN",
+      "admin1_name": "云南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "lijiang": {
+      "admin1": "CN-YN",
+      "admin1_name": "云南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xianggelila": {
+      "admin1": "CN-YN",
+      "admin1_name": "云南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "jinghong": {
+      "admin1": "CN-YN",
+      "admin1_name": "云南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "guiyang": {
+      "admin1": "CN-GZ",
+      "admin1_name": "贵州省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "xianggang": {
+      "admin1": "CN-HK",
+      "admin1_name": "香港特别行政区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "aomen": {
+      "admin1": "CN-MO",
+      "admin1_name": "澳门特别行政区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "taibei": {
+      "admin1": "CN-TW",
+      "admin1_name": "台湾省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "taizhong": {
+      "admin1": "CN-TW",
+      "admin1_name": "台湾省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "tainan": {
+      "admin1": "CN-TW",
+      "admin1_name": "台湾省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "gaoxiong": {
+      "admin1": "CN-TW",
+      "admin1_name": "台湾省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "hualian": {
+      "admin1": "CN-TW",
+      "admin1_name": "台湾省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "tokyo": {
+      "admin1": "JP-13",
+      "admin1_name": "东京",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "osaka": {
+      "admin1": "JP-27",
+      "admin1_name": "大阪府",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "seoul": {
+      "admin1": "KR-11",
+      "admin1_name": "首尔",
+      "method": "contains",
+      "iso_a2": "KR"
+    },
+    "bangkok": {
+      "admin1": "TH-10",
+      "admin1_name": "曼谷",
+      "method": "contains",
+      "iso_a2": "TH"
+    },
+    "singapore": {
+      "admin1": "SG-03",
+      "admin1_name": "西北",
+      "method": "contains",
+      "iso_a2": "SG"
+    },
+    "hanoi": {
+      "admin1": "VN-HN",
+      "admin1_name": "河内市",
+      "method": "contains",
+      "iso_a2": "VN"
+    },
+    "kualalumpur": {
+      "admin1": "MY-14",
+      "admin1_name": "吉隆坡",
+      "method": "contains",
+      "iso_a2": "MY"
+    },
+    "paris": {
+      "admin1": "FR-75",
+      "admin1_name": "巴黎",
+      "method": "contains",
+      "iso_a2": "FR"
+    },
+    "london": {
+      "admin1": "GB-WSM",
+      "admin1_name": "威斯敏斯特",
+      "method": "contains",
+      "iso_a2": "GB"
+    },
+    "rome": {
+      "admin1": "IT-RM",
+      "admin1_name": "罗马省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "moscow": {
+      "admin1": "RU-MOS",
+      "admin1_name": "莫斯科",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "newyork": {
+      "admin1": "US-NY",
+      "admin1_name": "纽约州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "losangeles": {
+      "admin1": "US-CA",
+      "admin1_name": "加利福尼亚州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "sydney": {
+      "admin1": "AU-NSW",
+      "admin1_name": "新南威尔士州",
+      "method": "contains",
+      "iso_a2": "AU"
+    },
+    "auckland": {
+      "admin1": "NZ-AUK",
+      "admin1_name": "奥克兰大区",
+      "method": "contains",
+      "iso_a2": "NZ"
+    },
+    "dubai": {
+      "admin1": "AE-DU",
+      "admin1_name": "迪拜",
+      "method": "contains",
+      "iso_a2": "AE"
+    },
+    "istanbul": {
+      "admin1": "TR-34",
+      "admin1_name": "伊斯坦堡省",
+      "method": "contains",
+      "iso_a2": "TR"
+    },
+    "honolulu": {
+      "admin1": "US-HI",
+      "admin1_name": "夏威夷州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "sapporo": {
+      "admin1": "JP-01",
+      "admin1_name": "北海道",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "kyoto": {
+      "admin1": "JP-26",
+      "admin1_name": "京都府",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "fukuoka": {
+      "admin1": "JP-40",
+      "admin1_name": "福冈县",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "naha": {
+      "admin1": "JP-47",
+      "admin1_name": "冲绳县",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "kanazawa": {
+      "admin1": "JP-17",
+      "admin1_name": "石川县",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "hiroshima": {
+      "admin1": "JP-34",
+      "admin1_name": "广岛县",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "nagoya": {
+      "admin1": "JP-23",
+      "admin1_name": "爱知县",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "sendai": {
+      "admin1": "JP-04",
+      "admin1_name": "宫城县",
+      "method": "contains",
+      "iso_a2": "JP"
+    },
+    "rio": {
+      "admin1": "BR-RJ",
+      "admin1_name": "里约热内卢州",
+      "method": "contains",
+      "iso_a2": "BR"
+    },
+    "buenosaires": {
+      "admin1": "AR-C",
+      "admin1_name": "布宜诺斯艾利斯",
+      "method": "contains",
+      "iso_a2": "AR"
+    },
+    "iguazu": {
+      "admin1": "AR-N",
+      "admin1_name": "米西奥内斯省",
+      "method": "contains",
+      "iso_a2": "AR"
+    },
+    "elcalafate": {
+      "admin1": "AR-Z",
+      "admin1_name": "圣克鲁斯省",
+      "method": "contains",
+      "iso_a2": "AR"
+    },
+    "ushuaia": {
+      "admin1": "AR-V",
+      "admin1_name": "火地岛省",
+      "method": "nearest",
+      "iso_a2": "AR"
+    },
+    "sanfrancisco": {
+      "admin1": "US-CA",
+      "admin1_name": "加利福尼亚州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "santabarbara": {
+      "admin1": "US-CA",
+      "admin1_name": "加利福尼亚州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "monterey": {
+      "admin1": "US-CA",
+      "admin1_name": "加利福尼亚州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "yosemite": {
+      "admin1": "US-CA",
+      "admin1_name": "加利福尼亚州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "lasvegas": {
+      "admin1": "US-NV",
+      "admin1_name": "内华达州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "grandcanyon": {
+      "admin1": "US-AZ",
+      "admin1_name": "亚利桑那州",
+      "method": "contains",
+      "iso_a2": "US"
+    },
+    "toronto": {
+      "admin1": "CA-ON",
+      "admin1_name": "安大略省",
+      "method": "contains",
+      "iso_a2": "CA"
+    },
+    "vancouver": {
+      "admin1": "CA-NU",
+      "admin1_name": "努纳武特",
+      "method": "contains",
+      "iso_a2": "CA"
+    },
+    "montreal": {
+      "admin1": "CA-NU",
+      "admin1_name": "努纳武特",
+      "method": "contains",
+      "iso_a2": "CA"
+    },
+    "mexicocity": {
+      "admin1": "MX-DIF",
+      "admin1_name": "墨西哥城",
+      "method": "contains",
+      "iso_a2": "MX"
+    },
+    "guanajuato": {
+      "admin1": "MX-GUA",
+      "admin1_name": "瓜纳华托州",
+      "method": "contains",
+      "iso_a2": "MX"
+    },
+    "cancun": {
+      "admin1": "MX-ROO",
+      "admin1_name": "金塔纳罗奥州",
+      "method": "contains",
+      "iso_a2": "MX"
+    },
+    "merida": {
+      "admin1": "MX-YUC",
+      "admin1_name": "尤卡坦州",
+      "method": "contains",
+      "iso_a2": "MX"
+    },
+    "petersburg": {
+      "admin1": "RU-SPE",
+      "admin1_name": "圣彼得堡",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "kazan": {
+      "admin1": "RU-TA",
+      "admin1_name": "鞑靼斯坦共和国",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "irkutsk": {
+      "admin1": "RU-IRK",
+      "admin1_name": "伊爾庫茨克州",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "vladivostok": {
+      "admin1": "RU-PRI",
+      "admin1_name": "滨海边疆区",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "yekaterinburg": {
+      "admin1": "RU-SVE",
+      "admin1_name": "斯维尔德洛夫斯克州",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "murmansk": {
+      "admin1": "RU-MUR",
+      "admin1_name": "摩尔曼斯克州",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "sochi": {
+      "admin1": "RU-KDA",
+      "admin1_name": "克拉斯诺达尔边疆区",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "kaliningrad": {
+      "admin1": "RU-KGD",
+      "admin1_name": "加里宁格勒州",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "suzdal": {
+      "admin1": "RU-VLA",
+      "admin1_name": "弗拉基米尔州",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "nizhnynovgorod": {
+      "admin1": "RU-NIZ",
+      "admin1_name": "下诺夫哥罗德州",
+      "method": "contains",
+      "iso_a2": "RU"
+    },
+    "warsaw": {
+      "admin1": "PL-MZ",
+      "admin1_name": "马佐夫舍省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "krakow": {
+      "admin1": "PL-MA",
+      "admin1_name": "小波兰省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "gdansk": {
+      "admin1": "PL-PM",
+      "admin1_name": "滨海省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "wroclaw": {
+      "admin1": "PL-DS",
+      "admin1_name": "下西里西亚省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "poznan": {
+      "admin1": "PL-WP",
+      "admin1_name": "大波兰省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "lodz": {
+      "admin1": "PL-LD",
+      "admin1_name": "罗兹省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "torun": {
+      "admin1": "PL-KP",
+      "admin1_name": "库亚维-波美拉尼亚省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "zakopane": {
+      "admin1": "PL-MA",
+      "admin1_name": "小波兰省",
+      "method": "contains",
+      "iso_a2": "PL"
+    },
+    "berlin": {
+      "admin1": "DE-BE",
+      "admin1_name": "柏林",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "munich": {
+      "admin1": "DE-BY",
+      "admin1_name": "巴伐利亚",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "hamburg": {
+      "admin1": "DE-HH",
+      "admin1_name": "汉堡",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "cologne": {
+      "admin1": "DE-NW",
+      "admin1_name": "北莱茵－威斯特法伦",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "dresden": {
+      "admin1": "DE-SN",
+      "admin1_name": "萨克森",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "heidelberg": {
+      "admin1": "DE-BW",
+      "admin1_name": "巴登－符腾堡",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "nuremberg": {
+      "admin1": "DE-BY",
+      "admin1_name": "巴伐利亚",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "vienna": {
+      "admin1": "AT-9",
+      "admin1_name": "维也纳",
+      "method": "contains",
+      "iso_a2": "AT"
+    },
+    "salzburg": {
+      "admin1": "AT-5",
+      "admin1_name": "萨尔茨堡州",
+      "method": "contains",
+      "iso_a2": "AT"
+    },
+    "hallstatt": {
+      "admin1": "AT-4",
+      "admin1_name": "上奥地利州",
+      "method": "contains",
+      "iso_a2": "AT"
+    },
+    "zurich": {
+      "admin1": "CH-ZH",
+      "admin1_name": "苏黎世州",
+      "method": "contains",
+      "iso_a2": "CH"
+    },
+    "interlaken": {
+      "admin1": "CH-BE",
+      "admin1_name": "伯恩州",
+      "method": "contains",
+      "iso_a2": "CH"
+    },
+    "lucerne": {
+      "admin1": "CH-LU",
+      "admin1_name": "卢塞恩州",
+      "method": "contains",
+      "iso_a2": "CH"
+    },
+    "lyon": {
+      "admin1": "FR-69",
+      "admin1_name": "罗讷省",
+      "method": "contains",
+      "iso_a2": "FR"
+    },
+    "marseille": {
+      "admin1": "FR-13",
+      "admin1_name": "罗讷河口省",
+      "method": "contains",
+      "iso_a2": "FR"
+    },
+    "nice": {
+      "admin1": "FR-06",
+      "admin1_name": "滨海阿尔卑斯省",
+      "method": "contains",
+      "iso_a2": "FR"
+    },
+    "bordeaux": {
+      "admin1": "FR-33",
+      "admin1_name": "吉伦特省",
+      "method": "contains",
+      "iso_a2": "FR"
+    },
+    "strasbourg": {
+      "admin1": "FR-67",
+      "admin1_name": "下萊茵省",
+      "method": "contains",
+      "iso_a2": "FR"
+    },
+    "avignon": {
+      "admin1": "FR-84",
+      "admin1_name": "沃克吕兹省",
+      "method": "contains",
+      "iso_a2": "FR"
+    },
+    "edinburgh": {
+      "admin1": "GB-EDH",
+      "admin1_name": "爱丁堡",
+      "method": "contains",
+      "iso_a2": "GB"
+    },
+    "bath": {
+      "admin1": "GB-BAS",
+      "admin1_name": "巴斯和东北萨默塞特",
+      "method": "contains",
+      "iso_a2": "GB"
+    },
+    "york": {
+      "admin1": "GB-YOR",
+      "admin1_name": "约克",
+      "method": "contains",
+      "iso_a2": "GB"
+    },
+    "manchester": {
+      "admin1": "GB-MAN",
+      "admin1_name": "曼彻斯特",
+      "method": "contains",
+      "iso_a2": "GB"
+    },
+    "oxford": {
+      "admin1": "GB-OXF",
+      "admin1_name": "牛津郡",
+      "method": "contains",
+      "iso_a2": "GB"
+    },
+    "dublin": {
+      "admin1": "IE-D",
+      "admin1_name": "都柏林地区",
+      "method": "contains",
+      "iso_a2": "IE"
+    },
+    "galway": {
+      "admin1": "IE-G",
+      "admin1_name": "戈尔韦郡",
+      "method": "contains",
+      "iso_a2": "IE"
+    },
+    "amsterdam": {
+      "admin1": "NL-NH",
+      "admin1_name": "北荷兰省",
+      "method": "contains",
+      "iso_a2": "NL"
+    },
+    "rotterdam": {
+      "admin1": "NL-ZH",
+      "admin1_name": "南荷兰省",
+      "method": "contains",
+      "iso_a2": "NL"
+    },
+    "thehague": {
+      "admin1": "NL-ZH",
+      "admin1_name": "南荷兰省",
+      "method": "contains",
+      "iso_a2": "NL"
+    },
+    "bruges": {
+      "admin1": "BE-VWV",
+      "admin1_name": "西弗兰德省",
+      "method": "contains",
+      "iso_a2": "BE"
+    },
+    "brussels": {
+      "admin1": "BE-BRU",
+      "admin1_name": "布鲁塞尔-首都大区",
+      "method": "contains",
+      "iso_a2": "BE"
+    },
+    "ghent": {
+      "admin1": "BE-VOV",
+      "admin1_name": "东佛兰德省",
+      "method": "contains",
+      "iso_a2": "BE"
+    },
+    "prague": {
+      "admin1": "CZ-PR",
+      "admin1_name": "布拉格",
+      "method": "contains",
+      "iso_a2": "CZ"
+    },
+    "krumlov": {
+      "admin1": "CZ-JC",
+      "admin1_name": "南波希米亚州",
+      "method": "contains",
+      "iso_a2": "CZ"
+    },
+    "kutnahora": {
+      "admin1": "CZ-ST",
+      "admin1_name": "中波希米亚州",
+      "method": "contains",
+      "iso_a2": "CZ"
+    },
+    "budapest": {
+      "admin1": "HU-BU",
+      "admin1_name": "布达佩斯",
+      "method": "contains",
+      "iso_a2": "HU"
+    },
+    "eger": {
+      "admin1": "HU-EG",
+      "admin1_name": "埃格尔",
+      "method": "contains",
+      "iso_a2": "HU"
+    },
+    "shanwei": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "changde": {
+      "admin1": "CN-HN",
+      "admin1_name": "湖南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "kaifeng": {
+      "admin1": "CN-HA",
+      "admin1_name": "河南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "shantou": {
+      "admin1": "CN-GD",
+      "admin1_name": "广东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yanji": {
+      "admin1": "CN-JL",
+      "admin1_name": "吉林省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yili": {
+      "admin1": "CN-XJ",
+      "admin1_name": "新疆维吾尔自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "tulufan": {
+      "admin1": "CN-XJ",
+      "admin1_name": "新疆维吾尔自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "tengchong": {
+      "admin1": "CN-YN",
+      "admin1_name": "云南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "wuyishan": {
+      "admin1": "CN-FJ",
+      "admin1_name": "福建省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "fenghuang": {
+      "admin1": "CN-HN",
+      "admin1_name": "湖南省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "zibo": {
+      "admin1": "CN-SD",
+      "admin1_name": "山东省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "yuncheng": {
+      "admin1": "CN-SX",
+      "admin1_name": "山西省",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    },
+    "venice": {
+      "admin1": "IT-VE",
+      "admin1_name": "威尼斯省",
+      "method": "nearest",
+      "iso_a2": "IT"
+    },
+    "florence": {
+      "admin1": "IT-FI",
+      "admin1_name": "佛罗伦斯省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "barcelona": {
+      "admin1": "ES-B",
+      "admin1_name": "巴塞罗那省",
+      "method": "contains",
+      "iso_a2": "ES"
+    },
+    "madrid": {
+      "admin1": "ES-M",
+      "admin1_name": "马德里自治区",
+      "method": "contains",
+      "iso_a2": "ES"
+    },
+    "lisbon": {
+      "admin1": "PT-11",
+      "admin1_name": "里斯本区",
+      "method": "contains",
+      "iso_a2": "PT"
+    },
+    "athens": {
+      "admin1": "GR-A1",
+      "admin1_name": "阿提卡",
+      "method": "contains",
+      "iso_a2": "GR"
+    },
+    "reykjavik": {
+      "admin1": "IS-0",
+      "admin1_name": "雷克雅未克",
+      "method": "contains",
+      "iso_a2": "IS"
+    },
+    "chiangmai": {
+      "admin1": "TH-50",
+      "admin1_name": "清迈府",
+      "method": "contains",
+      "iso_a2": "TH"
+    },
+    "busan": {
+      "admin1": "KR-26",
+      "admin1_name": "釜山",
+      "method": "contains",
+      "iso_a2": "KR"
+    },
+    "melbourne": {
+      "admin1": "AU-VIC",
+      "admin1_name": "维多利亚州",
+      "method": "contains",
+      "iso_a2": "AU"
+    },
+    "milan": {
+      "admin1": "IT-MI",
+      "admin1_name": "米兰省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "naples": {
+      "admin1": "IT-NA",
+      "admin1_name": "那不勒斯省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "bologna": {
+      "admin1": "IT-BO",
+      "admin1_name": "博洛尼亚省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "verona": {
+      "admin1": "IT-VR",
+      "admin1_name": "维罗纳省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "innsbruck": {
+      "admin1": "AT-7",
+      "admin1_name": "蒂罗尔州",
+      "method": "contains",
+      "iso_a2": "AT"
+    },
+    "graz": {
+      "admin1": "AT-6",
+      "admin1_name": "施蒂利亚州",
+      "method": "contains",
+      "iso_a2": "AT"
+    },
+    "frankfurt": {
+      "admin1": "DE-HE",
+      "admin1_name": "黑森",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "stuttgart": {
+      "admin1": "DE-BW",
+      "admin1_name": "巴登－符腾堡",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "rothenburg": {
+      "admin1": "DE-BY",
+      "admin1_name": "巴伐利亚",
+      "method": "contains",
+      "iso_a2": "DE"
+    },
+    "brno": {
+      "admin1": "CZ-JM",
+      "admin1_name": "南摩拉维亚州",
+      "method": "contains",
+      "iso_a2": "CZ"
+    },
+    "karlovyvary": {
+      "admin1": "CZ-KA",
+      "admin1_name": "卡罗维发利州",
+      "method": "contains",
+      "iso_a2": "CZ"
+    },
+    "bratislava": {
+      "admin1": "SK-BL",
+      "admin1_name": "布拉迪斯拉发州",
+      "method": "contains",
+      "iso_a2": "SK"
+    },
+    "kosice": {
+      "admin1": "SK-KI",
+      "admin1_name": "科希策州",
+      "method": "contains",
+      "iso_a2": "SK"
+    },
+    "dubrovnik": {
+      "admin1": "HR-13",
+      "admin1_name": "扎达尔县",
+      "method": "contains",
+      "iso_a2": "HR"
+    },
+    "split": {
+      "admin1": "HR-17",
+      "admin1_name": "斯普利特-达尔马提亚县",
+      "method": "contains",
+      "iso_a2": "HR"
+    },
+    "zagreb": {
+      "admin1": "HR-21",
+      "admin1_name": "萨格勒布",
+      "method": "contains",
+      "iso_a2": "HR"
+    },
+    "ljubljana": {
+      "admin1": "SI-061",
+      "admin1_name": "卢布尔雅那市",
+      "method": "contains",
+      "iso_a2": "SI"
+    },
+    "bled": {
+      "admin1": "SI-003",
+      "admin1_name": "布萊德鎮",
+      "method": "contains",
+      "iso_a2": "SI"
+    },
+    "belgrade": {
+      "admin1": "RS-00",
+      "admin1_name": "贝尔格莱德",
+      "method": "contains",
+      "iso_a2": "RS"
+    },
+    "novisad": {
+      "admin1": "RS-06",
+      "admin1_name": "南巴奇卡州",
+      "method": "contains",
+      "iso_a2": "RS"
+    },
+    "sarajevo": {
+      "admin1": "BA-BIH",
+      "admin1_name": "薩拉熱窩州",
+      "method": "contains",
+      "iso_a2": "BA"
+    },
+    "kotor": {
+      "admin1": "ME-10",
+      "admin1_name": "科托尔区",
+      "method": "manual",
+      "iso_a2": "ME"
+    },
+    "sofia": {
+      "admin1": "BG-22",
+      "admin1_name": "索菲亞市州",
+      "method": "contains",
+      "iso_a2": "BG"
+    },
+    "bucharest": {
+      "admin1": "RO-B",
+      "admin1_name": "布加勒斯特",
+      "method": "contains",
+      "iso_a2": "RO"
+    },
+    "siena": {
+      "admin1": "IT-SI",
+      "admin1_name": "锡耶纳省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "pisa": {
+      "admin1": "IT-PI",
+      "admin1_name": "比萨省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "palermo": {
+      "admin1": "IT-PA",
+      "admin1_name": "巴勒莫省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "catania": {
+      "admin1": "IT-CT",
+      "admin1_name": "卡塔尼亚省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "syracuse": {
+      "admin1": "IT-SR",
+      "admin1_name": "锡拉库萨省",
+      "method": "nearest",
+      "iso_a2": "IT"
+    },
+    "bari": {
+      "admin1": "IT-BA",
+      "admin1_name": "巴里省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "matera": {
+      "admin1": "IT-MT",
+      "admin1_name": "馬泰拉省",
+      "method": "contains",
+      "iso_a2": "IT"
+    },
+    "thessaloniki": {
+      "admin1": "GR-B",
+      "admin1_name": "中马其顿",
+      "method": "contains",
+      "iso_a2": "GR"
+    },
+    "santorini": {
+      "admin1": "GR-L",
+      "admin1_name": "南爱琴",
+      "method": "contains",
+      "iso_a2": "GR"
+    },
+    "copenhagen": {
+      "admin1": "DK-84",
+      "admin1_name": "首都大区",
+      "method": "nearest",
+      "iso_a2": "DK"
+    },
+    "aarhus": {
+      "admin1": "DK-82",
+      "admin1_name": "中日德兰大区",
+      "method": "contains",
+      "iso_a2": "DK"
+    },
+    "stockholm": {
+      "admin1": "SE-AB",
+      "admin1_name": "斯德哥尔摩省",
+      "method": "contains",
+      "iso_a2": "SE"
+    },
+    "gothenburg": {
+      "admin1": "SE-O",
+      "admin1_name": "西约塔兰省",
+      "method": "contains",
+      "iso_a2": "SE"
+    },
+    "kiruna": {
+      "admin1": "SE-BD",
+      "admin1_name": "北博滕省",
+      "method": "contains",
+      "iso_a2": "SE"
+    },
+    "oslo": {
+      "admin1": "NO-03",
+      "admin1_name": "奥斯陆",
+      "method": "contains",
+      "iso_a2": "NO"
+    },
+    "bergen": {
+      "admin1": "NO-12",
+      "admin1_name": "霍达兰",
+      "method": "contains",
+      "iso_a2": "NO"
+    },
+    "tromso": {
+      "admin1": "NO-19",
+      "admin1_name": "特罗姆斯",
+      "method": "nearest",
+      "iso_a2": "NO"
+    },
+    "helsinki": {
+      "admin1": "FI-18",
+      "admin1_name": "新地区",
+      "method": "contains",
+      "iso_a2": "FI"
+    },
+    "rovaniemi": {
+      "admin1": "FI-10",
+      "admin1_name": "拉普蘭區",
+      "method": "contains",
+      "iso_a2": "FI"
+    },
+    "sailimuhu": {
+      "admin1": "CN-XJ",
+      "admin1_name": "新疆维吾尔自治区",
+      "method": "cn-region",
+      "iso_a2": "CN"
+    }
+  }
+}

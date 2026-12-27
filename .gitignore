@@ -44,3 +44,7 @@ upd*.txt
 docs/
 # Local agent instructions (keep local, do not commit)
 AGENTS.md
+
+# Local new-api Qianwen Plan plugin project (keep local, do not publish)
+new-api-qwen-plan/
+new-api-qwen-plan.zip

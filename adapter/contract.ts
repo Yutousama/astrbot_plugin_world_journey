@@ -28,6 +28,8 @@ export interface RawWorldLike {
   stop(): Promise<void>;
   tools(): RawToolDecl[];
   envPromptVars(): Record<string, string>;
+  /** 上游 `uiSnapshot()`（可选）：用来读出此刻城市 / 家 / 在途目的地，给聊天注入打「回家」标记。 */
+  uiSnapshot?(): unknown;
   webUi(): RawWebUi;
 }
 

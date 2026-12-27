@@ -198,7 +198,46 @@ async function handle(req: IncomingMessage, res: ServerResponse, opts: ServerOpt
   }
 
   if (method === 'POST' && path === '/api/return-home') {
-    const result = await opts.bridge.returnHome();
+    const raw = await readJsonBody(req);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const mode = body.mode;
+    if (mode !== undefined && mode !== 'travel' && mode !== 'instant') {
+      json(res, 400, { ok: false, error: 'mode 只能是 travel 或 instant' });
+      return;
+    }
+    const result = await opts.bridge.returnHome(mode ?? 'instant');
+    json(res, result.ok ? 200 : 409, result);
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/owner-plan/add') {
+    const raw = await readJsonBody(req);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const city = typeof body.city === 'string' ? body.city.trim() : '';
+    if (!city) {
+      json(res, 400, { ok: false, error: '缺少城市名' });
+      return;
+    }
+    const result = await opts.bridge.ownerPlanAdd({
+      city,
+      ...(typeof body.days === 'number' ? { days: body.days } : {}),
+      ...(typeof body.spot === 'string' ? { spot: body.spot } : {}),
+      ...(typeof body.note === 'string' ? { note: body.note } : {}),
+      ...(body.source === 'owner' || body.source === 'both' ? { source: body.source } : {}),
+    });
+    json(res, result.ok ? 200 : 409, result);
+    return;
+  }
+
+  if (method === 'POST' && path === '/api/owner-plan/remove') {
+    const raw = await readJsonBody(req);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!id) {
+      json(res, 400, { ok: false, error: '缺少要删除的行程 id' });
+      return;
+    }
+    const result = await opts.bridge.ownerPlanRemove(id);
     json(res, result.ok ? 200 : 409, result);
     return;
   }

@@ -15,6 +15,7 @@
  *   plugin/.../engine/upstream.json 版本/hash
  */
 import { build } from 'esbuild';
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileHashes, hashOfFiles, readJson } from './lib/upstream.mjs';
@@ -28,6 +29,15 @@ const pkg = readJson(join(rawDir, 'package.json'));
 const version = typeof pkg.version === 'string' ? pkg.version : 'unknown';
 const selfPkg = readJson(join(root, 'package.json'));
 const selfVersion = typeof selfPkg.version === 'string' ? selfPkg.version : 'unknown';
+
+// 足迹页的文件都落在插件静态目录，不修改 raw；日常构建使用已提交的离线归属表。
+for (const script of ['build-footprint-assets.mjs', 'build-geo-index.mjs']) {
+  const generated = spawnSync(process.execPath, [join(root, 'scripts', script)], { cwd: root, stdio: 'inherit' });
+  if (generated.status !== 0) {
+    console.error(`[build] ${script} 失败`);
+    process.exit(generated.status ?? 1);
+  }
+}
 
 const before = fileHashes(rawDir);
 const beforeHash = hashOfFiles(before);

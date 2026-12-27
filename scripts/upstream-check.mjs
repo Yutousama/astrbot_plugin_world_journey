@@ -95,11 +95,14 @@ for (const [name, re] of required) {
 
 const hostNames = new Set();
 for (const m of world.matchAll(/\bhost\.([A-Za-z_]\w*)/g)) hostNames.add(m[1]);
-const unknownHost = [...hostNames].filter((n) => n !== 'log' && n !== 'pushEvent');
+// pushDeferred：adapter/host.ts 已接入（仅旅程更新播报，不启用 beat/road 的延迟路径）。
+// withdrawPending：已知可选宿主能力，本壳故意不实现；Proxy 返回 undefined，让上游走 unavailable 降级。
+const KNOWN_HOST_MEMBERS = new Set(['log', 'pushEvent', 'pushDeferred', 'withdrawPending']);
+const unknownHost = [...hostNames].filter((n) => !KNOWN_HOST_MEMBERS.has(n));
 if (unknownHost.length) {
-  console.warn(`[upstream] host 调用出现新成员：${unknownHost.join('、')}（已用 no-op 警告兜底；必要时更新 adapter/host.ts）`);
+  console.warn(`[upstream] host 调用出现新成员：${unknownHost.join('、')}（未实现的成员会返回 undefined；必要时更新 adapter/host.ts）`);
 } else {
-  console.log('[upstream] host 调用仍在白名单：log / pushEvent。');
+  console.log('[upstream] host 调用均在已评估清单：log / pushEvent / pushDeferred / withdrawPending。');
 }
 
 const promptPath = join(rawDir, 'ENV_PROMPT.md');

@@ -49,7 +49,7 @@ test('RawHost.pushEvent 把 blob 落盘并规范化事件', async () => {
   assert.ok(readFileSync(join(dir, 'events.jsonl'), 'utf8').includes('journey.photo'));
 });
 
-test('host 未知成员用 no-op 兜底而不是崩溃', () => {
+test('host 未实现的可选能力返回 undefined，不再伪装成 no-op 函数', () => {
   const dir = tempDir();
   const host = new RawHost({
     dataDir: dir,
@@ -60,7 +60,52 @@ test('host 未知成员用 no-op 兜底而不是崩溃', () => {
   const proxied = withHostFallback(host) as unknown as Record<string, unknown>;
   assert.equal(typeof proxied.log, 'object');
   assert.equal(typeof proxied.pushEvent, 'function');
-  assert.equal(typeof proxied.someNewUpstreamMethod, 'function');
+  assert.equal(proxied.someNewUpstreamMethod, undefined);
+  assert.equal(proxied.withdrawPending, undefined);
+  assert.equal(typeof proxied.pushDeferred, 'function');
+  // 有意为 0：只接 journey.update 的 skipTogether 路径，不启用 beat/road 的延迟队列。
+  assert.equal((proxied.pushDeferred as (...args: unknown[]) => void).length, 0);
+});
+
+test('RawHost.pushDeferred 立即渲染一次并只入有文本的事件', async () => {
+  const dir = tempDir();
+  const events = new EventLog(dir);
+  const host = new RawHost({
+    dataDir: dir,
+    events,
+    media: new LocalMediaStore(dir),
+    echo: false,
+  });
+  const proxied = withHostFallback(host);
+  let renders = 0;
+  proxied.pushDeferred({
+    type: 'journey.update',
+    senderKey: 'update-1',
+    render: () => {
+      renders += 1;
+      return { text: '发现新版本。' };
+    },
+  }, { trigger: 'flush' });
+  proxied.pushDeferred({
+    type: 'journey.update',
+    senderKey: 'update-empty',
+    render: () => null,
+  }, { trigger: 'flush' });
+  proxied.pushDeferred({
+    type: 'journey.update',
+    senderKey: 'update-throws',
+    render: () => {
+      throw new Error('render boom');
+    },
+  }, { trigger: 'flush' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(renders, 1);
+  const stored = events.recent(5);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0]?.type, 'journey.update');
+  assert.equal(stored[0]?.key, 'update-1');
+  assert.equal(stored[0]?.text, '发现新版本。');
+  assert.equal(stored[0]?.trigger, 'flush');
 });
 
 test('路程节点只关联本次捕获，失败和异步并发不会污染在途状态', async () => {
