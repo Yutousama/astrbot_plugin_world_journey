@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { feature as topoFeature } from "topojson-client";
-import { geoBounds, geoContains } from "d3-geo";
+import { geoArea, geoBounds, geoContains } from "d3-geo";
 
 const root = process.cwd();
 const payload = JSON.parse(readFileSync(join(root, "plugin/astrbot_plugin_world_journey/pages/config-center/geo/city_geo.json"), "utf8"));
@@ -95,4 +96,66 @@ test("随包地理库导出 WebGL 地球底纹所需的等距圆柱投影", () =
   const sandbox = {};
   runInNewContext(readFileSync(join(base, "world-journey-geo.js"), "utf8"), sandbox);
   assert.equal(typeof sandbox.WorldJourneyGeo.geoEquirectangular, "function");
+});
+
+test("随包一级行政区边界覆盖可到访的 45 国并控制在约 1MB 预算内", () => {
+  const base = join(root, "plugin/astrbot_plugin_world_journey/pages/config-center/vendor");
+  const assets = JSON.parse(readFileSync(join(base, "assets.json"), "utf8"));
+  assert.equal(assets.admin1?.file, "world-admin1.topo.json");
+  const bytes = readFileSync(join(base, assets.admin1.file));
+  assert.ok(bytes.length < 1_100_000, `省州边界应控制在约 1MB 内，当前 ${bytes.length} 字节`);
+  assert.equal(assets.admin1.sha256, createHash("sha256").update(bytes).digest("hex"), "资产清单校验值应与实际文件一致");
+  const topo = JSON.parse(bytes.toString("utf8"));
+  assert.equal(topo.type, "Topology");
+  assert.ok(topo.transform && Array.isArray(topo.arcs), "省州边界应使用差分编码的量化 TopoJSON");
+  assert.equal(Object.keys(topo.objects).length, 1);
+  const geometries = topo.objects.admin1.geometries;
+  assert.equal(geometries.length, 1761, "应保留 45 国内全部一级行政区面片");
+  assert.ok(topo.arcs.reduce((sum, arc) => sum + arc.length, 0) < 85_000, "省州边界应只保留必要折点");
+
+  const decoded = topoFeature(topo, topo.objects.admin1);
+  assert.equal(decoded.features.length, geometries.length);
+  const expectedCountries = [...new Set(canonical.map((city) => city.country))].sort();
+  assert.equal(expectedCountries.length, 45);
+  assert.deepEqual(
+    [...new Set(decoded.features.map((item) => item.properties.iso_a2))].sort(),
+    expectedCountries,
+    "边界国家集合必须与 city_geo.json 可到访国家一致",
+  );
+  const codes = new Set();
+  for (const item of decoded.features) {
+    const properties = item.properties || {};
+    assert.deepEqual(Object.keys(properties).sort(), ["iso_3166_2", "iso_a2", "name_zh"], "只保留渲染所需字段");
+    assert.match(properties.iso_3166_2, /^[A-Z]{2}-/, `一级行政区编码格式异常：${properties.iso_3166_2}`);
+    assert.ok(properties.name_zh && properties.name_zh.trim(), `缺少中文名：${properties.iso_3166_2}`);
+    assert.ok(["Polygon", "MultiPolygon"].includes(item.geometry?.type), `几何类型异常：${properties.iso_3166_2}`);
+    assert.ok(item.geometry.coordinates?.length, `空几何：${properties.iso_3166_2}`);
+    assert.ok(geoArea(item) < Math.PI * 1.5, `球面绕向异常，填充可能铺满半个地球：${properties.iso_3166_2}`);
+    codes.add(properties.iso_3166_2);
+  }
+  assert.equal(codes.size, 1742, "源数据中同一编码可对应多个面片，去重后的编码数应与面片数区分");
+  for (const city of canonical) {
+    assert.ok(codes.has(city.admin1), `随包省州边界缺少可到访城市所属行政区：${city.id}/${city.admin1}`);
+  }
+  const china = decoded.features.filter((item) => item.properties.iso_a2 === "CN");
+  assert.equal(china.length, 34, "中国应保留 34 个省级行政区");
+  const chinaCodes = new Set(china.map((item) => item.properties.iso_3166_2));
+  for (const code of ["CN-BJ", "CN-SN", "CN-GD", "CN-HI", "CN-TW", "CN-HK", "CN-MO"]) {
+    assert.ok(chinaCodes.has(code), `中国省级边界缺少：${code}`);
+  }
+  const dublin = decoded.features.filter((item) => item.properties.iso_3166_2 === "IE-D");
+  assert.equal(dublin.length, 4, "都柏林的多个分区必须全部保留，否则高亮会漏掉城市所在分区");
+  assert.ok(decoded.features.some((item) => item.properties.iso_3166_2 === "AU-NSW" && item.properties.name_zh === "豪勋爵岛"));
+
+  const contains = (code, point) => decoded.features
+    .filter((item) => item.properties.iso_3166_2 === code)
+    .some((item) => geoContains(item, point));
+  assert.ok(contains("CN-SN", [108.95, 34.26]), "简化后仍应包含西安所属的陕西省");
+  assert.ok(contains("CN-GS", [103.83, 36.06]), "简化后仍应包含兰州所属的甘肃省");
+  assert.ok(contains("JP-13", [139.69, 35.68]), "简化后仍应包含东京都");
+  assert.ok(contains("FR-75", [2.35, 48.86]), "简化后仍应包含巴黎所在的省份");
+  assert.ok(contains("IE-D", [-6.2603, 53.3498]), "都柏林所在分区必须在合并后的 IE-D 中");
+  let hits = 0;
+  for (const city of canonical) if (contains(city.admin1, [city.lon, city.lat])) hits += 1;
+  assert.ok(hits >= 250, `随包省州边界应覆盖绝大多数城市点位，当前 ${hits}/${canonical.length}`);
 });

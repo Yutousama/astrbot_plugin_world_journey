@@ -72,11 +72,11 @@ npm run prompt -- --data ./data/sim --offline
 - 把 `raw/` 复制到 `plugin/astrbot_plugin_world_journey/raw/`；
 - 用 esbuild 生成 `engine/sidecar.mjs` 和 `engine/update.mjs`；
 - 打包锁定版本的 tsx/esbuild JS，并生成 `engine/tsx-runtime.json` 平台清单；构建产物**不携带**任何平台二进制；
-- 生成足迹地理索引 `pages/config-center/geo/city_geo.json`，并按锁定的开发依赖重新产出本地 MapLibre、绘图库和低清地球边界；
+- 生成足迹地理索引 `pages/config-center/geo/city_geo.json`，按锁定的开发依赖更新本地 MapLibre、绘图库，并校验低清地球边界与省州边界资产清单；
 - 写入 `engine/upstream.json`；
 - 校验 `raw/` 构建前后 hash 未变。
 
-足迹页的 `scripts/footprint-admin1-map.json` 是已核对的离线城市→一级行政区归属，普通构建不联网。上游增删城市或需要复核归属时，开发者显式执行 `node scripts/build-geo-index.mjs --refresh-admin1 https://map.example.com`；地址只作为命令参数，不写进仓库。世界低清边界已经随仓库保存，只有显式传入本地 GeoJSON 的 `node scripts/build-footprint-assets.mjs --countries <路径>` 才会重算它。
+足迹页的 `scripts/footprint-admin1-map.json` 是已核对的离线城市→一级行政区归属，普通构建不联网。上游增删城市或需要复核归属时，开发者显式执行 `node scripts/build-geo-index.mjs --refresh-admin1 https://map.example.com`；地址只作为命令参数，不写进仓库。世界低清边界已经随仓库保存，只有显式传入本地 GeoJSON 的 `node scripts/build-footprint-assets.mjs --countries <路径>` 才会重算它。本地地球的省州边界 `world-admin1.topo.json` 同样已随仓库保存，只有显式传入 `node scripts/build-footprint-assets.mjs --admin1 <路径>` 才会重算：按 `city_geo.json` 可到访的 45 国筛选、保护每个行政区的主轮廓与城市所在环后简化并量化，输出约 0.95MB；开发期可以使用已配置地图服务的一级边界 GeoJSON 作为资料，地址不写进仓库，运行时本地地球不访问该服务。
 
 构建后在发布仓库提交：
 

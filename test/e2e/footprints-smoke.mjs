@@ -29,6 +29,12 @@ try {
   await page.waitForFunction(() => document.querySelector("#footprints-loading")?.hidden, null, { timeout: 30000 });
   await page.waitForTimeout(1600);
   console.log("mode", mapBase && await page.locator("#footprints-map").isVisible() ? "tile" : "globe");
+  if (!mapBase) {
+    await page.waitForFunction(() => performance.getEntriesByType("resource")
+      .some((entry) => entry.name.includes("world-admin1.topo.json")), null, { timeout: 15000 });
+    console.log("admin1AssetLoaded", true);
+    assert.match(await page.locator("#footprints-view-status").textContent(), /国家与省州/);
+  }
   console.log("canvasVisible", await page.locator("#footprints-globe").isVisible());
   console.log("mapVisible", await page.locator("#footprints-map").isVisible());
   console.log("notice", await page.locator("#footprints-notice-text").textContent());

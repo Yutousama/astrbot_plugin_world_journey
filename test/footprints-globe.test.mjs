@@ -6,13 +6,23 @@ function feature(code) {
   return { type: "Feature", properties: { iso_a2: code }, geometry: { type: "Polygon", coordinates: [] } };
 }
 
+function adminFeature(code, country, name = code) {
+  return {
+    type: "Feature",
+    properties: { iso_a2: country, iso_3166_2: code, name_zh: name },
+    geometry: { type: "Polygon", coordinates: [] },
+  };
+}
+
 function setup() {
   const features = [feature("CN"), feature("JP"), feature("US"), feature("FR")];
   const countries = { type: "FeatureCollection", features };
   const graticule = { type: "MultiLineString", coordinates: [] };
   const pathCounts = new Map();
+  const pathCalls = [];
   const geoPath = () => (object) => {
     pathCounts.set(object, (pathCounts.get(object) || 0) + 1);
+    pathCalls.push(object);
     return "";
   };
   const projection = Object.assign(() => [0, 0], {
@@ -56,7 +66,30 @@ function setup() {
       else globalThis[key] = value;
     }
   };
-  return { globe, countries, features, graticule, pathCounts, rafQueue, restore };
+  return { globe, countries, features, graticule, pathCounts, pathCalls, rafQueue, restore };
+}
+
+const VISITS = [
+  { id: "a", name: "西安", country: "CN", admin1: "CN-SN", lon: 108.95, lat: 34.26 },
+  { id: "b", name: "兰州", country: "CN", admin1: "CN-GS", lon: 103.83, lat: 36.06 },
+  { id: "c", name: "东京", country: "JP", admin1: "JP-13", lon: 139.69, lat: 35.68 },
+];
+
+function visitData() {
+  return {
+    cities: VISITS.map((visit) => ({ ...visit })),
+    visits: VISITS.map((visit) => ({ ...visit })),
+    visited_countries: ["CN", "JP"],
+    visited_admin1: ["CN-SN", "CN-GS", "JP-13"],
+  };
+}
+
+function playbackFrame(status, cursor, progress) {
+  return {
+    status, cursor, progress, level: "cross_admin1",
+    timeline: { outEnd: 0.2, drawStart: 0.2, drawEnd: 0.58, inEnd: 0.82 },
+    leg: { from: VISITS[cursor], to: VISITS[cursor + 1] },
+  };
 }
 
 test("每帧陆地和国界共用一次世界边界投影，只额外绘制点亮的国家", () => {
@@ -109,6 +142,108 @@ test("自动自转按负经度方向推进，避免把地球转反", () => {
     globe.onFrameRequest(200);
     assert.ok(globe.rotation[0] < -15, "自转应沿负经度方向推进");
     assert.ok(rafQueue.length >= 1);
+  } finally {
+    restore();
+  }
+});
+
+test("已到访省州按播放进度逐步揭示，暂停和完成始终与国家高亮同步", () => {
+  const { globe, restore } = setup();
+  try {
+    globe.setData(visitData(), null);
+    const full = globe.revealedCodes(null, VISITS);
+    assert.deepEqual([...full.countries].sort(), ["CN", "JP"]);
+    assert.deepEqual([...full.admin1].sort(), ["CN-GS", "CN-SN", "JP-13"], "空闲时应高亮全部已到访省州");
+
+    const beforeDraw = globe.revealedCodes(playbackFrame("playing", 0, 0.1), VISITS);
+    assert.deepEqual([...beforeDraw.countries], ["CN"]);
+    assert.deepEqual([...beforeDraw.admin1], ["CN-SN"], "尚未开始画线时只点亮出发省份");
+
+    const drawing = globe.revealedCodes(playbackFrame("playing", 0, 0.2), VISITS);
+    assert.deepEqual([...drawing.countries].sort(), ["CN"]);
+    assert.deepEqual([...drawing.admin1].sort(), ["CN-GS", "CN-SN"], "开始画当前段后目标省份跟随目标国家点亮");
+
+    const paused = globe.revealedCodes(playbackFrame("paused", 0, 0.2), VISITS);
+    assert.deepEqual([...paused.countries].sort(), [...drawing.countries].sort());
+    assert.deepEqual([...paused.admin1].sort(), [...drawing.admin1].sort(), "暂停时省州高亮应冻结在与国家相同的帧");
+
+    const crossing = globe.revealedCodes(playbackFrame("playing", 1, 0.2), VISITS);
+    assert.deepEqual([...crossing.countries].sort(), ["CN", "JP"]);
+    assert.deepEqual([...crossing.admin1].sort(), ["CN-GS", "CN-SN", "JP-13"]);
+
+    const done = globe.revealedCodes({ status: "done" }, VISITS);
+    assert.deepEqual([...done.admin1].sort(), ["CN-GS", "CN-SN", "JP-13"]);
+
+    globe.options.getSelected = () => ({ type: "admin1", id: "cn-sn" });
+    assert.equal(globe.revealedCodes(null, VISITS).selectedAdmin, "CN-SN", "选中省州时保留选中态编码");
+  } finally {
+    restore();
+  }
+});
+
+test("省州索引保留同编码的多个面片，只给已到访国家生成静态省界", () => {
+  const { globe, restore } = setup();
+  try {
+    const dublinDistrict = adminFeature("IE-D", "IE", "都柏林地区");
+    const dublinFingal = adminFeature("IE-D", "IE", "芬戈郡");
+    const shaanxi = adminFeature("CN-SN", "CN", "陕西省");
+    const california = adminFeature("US-CA", "US", "加利福尼亚州");
+    globe.setAdmin1({ type: "FeatureCollection", features: [dublinDistrict, dublinFingal, shaanxi, california] });
+    assert.deepEqual(globe.admin1ByCode.get("IE-D"), [dublinDistrict, dublinFingal], "同一编码的所有面片都要保留");
+    assert.equal(globe.admin1ByCountry.get("IE").length, 2);
+    globe.setData({
+      cities: [{ id: "xian", name: "西安", country: "CN", admin1: "CN-SN", lon: 108.95, lat: 34.26 }],
+      visits: [{ id: "xian", name: "西安", country: "CN", admin1: "CN-SN", lon: 108.95, lat: 34.26 }],
+      visited_countries: ["CN", "IE"],
+      visited_admin1: ["CN-SN"],
+    }, null);
+    const staticFeatures = globe.staticAdmin1Features();
+    assert.deepEqual(staticFeatures.map((item) => item.properties.iso_3166_2), ["CN-SN", "IE-D", "IE-D"], "静态省界只覆盖已到访国家");
+    assert.ok(!staticFeatures.includes(california), "没去过的国家不画省界");
+
+    globe.textureState = "light";
+    globe.highlightReady = true;
+    globe.highlightCountries.add("CN");
+    globe.setAdmin1({ type: "FeatureCollection", features: [adminFeature("CN-SN", "CN", "陕西省")] });
+    assert.equal(globe.textureState, "", "省州数据到达后要重建静态底纹");
+    assert.equal(globe.highlightReady, false, "省州数据到达后要重建高亮层");
+    assert.equal(globe.highlightCountries.size, 0);
+  } finally {
+    restore();
+  }
+});
+
+test("Canvas 2D 回退也画已到访国家省界，并只高亮当前已揭示的省州", () => {
+  const { globe, pathCalls, restore } = setup();
+  try {
+    const shaanxi = adminFeature("CN-SN", "CN", "陕西省");
+    const gansu = adminFeature("CN-GS", "CN", "甘肃省");
+    const tokyo = adminFeature("JP-13", "JP", "东京都");
+    const california = adminFeature("US-CA", "US", "加利福尼亚州");
+    globe.setAdmin1({ type: "FeatureCollection", features: [shaanxi, gansu, tokyo, california] });
+    const data = visitData();
+    globe.setData(data, playbackFrame("playing", 0, 0.1));
+    pathCalls.length = 0;
+    globe.render();
+    const adminCollections = pathCalls.filter((object) => object?.type === "FeatureCollection"
+      && Array.isArray(object.features) && object.features.some((item) => item.properties?.iso_3166_2));
+    const staticBoundary = adminCollections.find((object) => object.features.includes(gansu));
+    assert.ok(staticBoundary, "应把已到访国家的全部省界一次画进静态线层");
+    assert.deepEqual(staticBoundary.features.map((item) => item.properties.iso_3166_2), ["CN-SN", "CN-GS", "JP-13"]);
+    assert.ok(!staticBoundary.features.includes(california));
+    const highlighted = adminCollections.filter((object) => object !== staticBoundary);
+    assert.equal(highlighted.length, 1, "已到访省州高亮应合并成一次填色与描边");
+    assert.deepEqual(highlighted[0].features.map((item) => item.properties.iso_3166_2), ["CN-SN"], "只高亮已揭示，不提前泄露目标省份");
+
+    globe.setFrame({ status: "done" });
+    pathCalls.length = 0;
+    globe.render();
+    const afterDone = pathCalls.filter((object) => object?.type === "FeatureCollection"
+      && object.features?.length === 3 && object.features.every((item) => item.properties?.iso_3166_2));
+    assert.equal(afterDone.length, 2, "播放完成后应一次性高亮全部已到访省州（并保留静态省界层）");
+    for (const collection of afterDone) {
+      assert.deepEqual(collection.features.map((item) => item.properties.iso_3166_2), ["CN-SN", "CN-GS", "JP-13"]);
+    }
   } finally {
     restore();
   }
