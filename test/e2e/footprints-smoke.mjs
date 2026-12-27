@@ -30,7 +30,7 @@ try {
   await page.waitForTimeout(1600);
   console.log("mode", mapBase && await page.locator("#footprints-map").isVisible() ? "tile" : "globe");
   assert.equal(await page.locator("#footprints-stage").getAttribute("data-map-mode"), mapBase ? "tile" : "globe");
-  assert.equal(await page.locator(".fp-swatch-city").count(), 1, "图例应说明普通到访城市的奶油色圆点");
+  assert.equal(await page.locator(".fp-swatch-city").count(), 0, "「去过」与普通到访城市同色后不应再有单独的到访城市图例");
   if (!mapBase) {
     await page.waitForFunction(() => performance.getEntriesByType("resource")
       .some((entry) => entry.name.includes("world-admin1.topo.json")), null, { timeout: 15000 });
@@ -60,6 +60,10 @@ try {
     assert.ok(visibleAtProvince >= 3, "省级视图应显示中国的三座到访城市定位点");
     assert.equal(await page.locator(".fp-map-marker").first().textContent(), "", "瓦片地图的城市标记应是不带旅拍数字的纯色圆点");
     assert.equal(await page.locator(".fp-map-marker span").count(), 0);
+    const ordinary = page.locator(".fp-map-marker:not(.is-home):not(.is-current)").first();
+    assert.equal(await ordinary.evaluate((node) => getComputedStyle(node).backgroundColor),
+      await page.locator(".fp-swatch-visited").evaluate((node) => getComputedStyle(node).backgroundColor),
+      "普通到访城市圆点应与「去过」图例同色");
     assert.match(await page.locator("#footprints-view-status").textContent(), /省 \/ 州视图/);
   }
   await page.locator('[data-fp-action="city"]').filter({ hasText: "西安" }).first().click();

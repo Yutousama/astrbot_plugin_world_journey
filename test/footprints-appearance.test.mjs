@@ -91,6 +91,8 @@ test("瓦片地图从省级视图开始显示到访城市的定位点（纯色�
   const mapSource = readFileSync(join(base, "footprints-map.js"), "utf8");
   const style = readFileSync(join(base, "style.css"), "utf8");
   assert.doesNotMatch(mapSource, /has-no-photo|button\.append\(count\)/, "瓦片地图标记不再按旅拍数量换样式或叠数字");
+  assert.match(style, /\.fp-map-marker\s*\{[^}]*background:\s*var\(--fp-visited\)/,
+    "普通到访城市圆点应使用「去过」同一颜色，不再单列「到访城市」图例");
   assert.match(style, /\.fp-map-marker\.is-home\s*\{[^}]*background:\s*var\(--fp-home\)/);
   assert.match(style, /\.fp-map-marker\.is-current\s*\{[^}]*background:\s*var\(--fp-current\)/);
 });
@@ -131,13 +133,16 @@ test("左下角图例颜色与实际地图的当前 / 出发地 / 路线颜色�
     assert.ok(sameColor(vars["fp-current"], globe.route), `${theme} 3D 地球的当前站点和路线也应与图例一致`);
     assert.ok(sameColor(vars["fp-home"], tile.home), `${theme} 图例「出发地」应使用实际 home 色`);
     assert.ok(sameColor(vars["fp-home"], globe.selected), `${theme} 3D 地球的出发地也应与图例一致`);
-    assert.ok(sameColor(vars["fp-city"], globe.city), `${theme} 图例「到访城市」应使用普通城市圆点的奶油色`);
+    // 普通到访城市圆点与「去过」区域是同一语义、同一种颜色；不再单列「到访城市」，避免图例重复。
+    assert.ok(sameColor(vars["fp-visited"], globe.city), `${theme} 3D 地球的普通到访城市圆点应与「去过」同色`);
+    assert.ok(sameColor(vars["fp-visited-line"], globe.visitedLine), `${theme} 圆点描边应与实际边线同色系`);
+    assert.ok(sameColor(tileVars["fp-visited-line"], tile.visitedLine), `${theme} 瓦片地图圆点描边应与实际边线同色系`);
     assert.ok(sameColor(vars["fp-dash"], globe.dash), `${theme} 图例「南海断续线」应使用实际虚线颜色`);
     assert.notEqual(vars["fp-current"], vars["fp-home"], "当前与出发地不能共用同一颜色");
   }
   const html = readFileSync(join(process.cwd(),
     "plugin/astrbot_plugin_world_journey/pages/config-center/index.html"), "utf8");
-  assert.match(html, /fp-swatch-city[^>]*><\/i>到访城市/, "图例应解释普通到访城市的奶油色圆点");
+  assert.doesNotMatch(html, /fp-swatch-city|到访城市/, "普通到访城市与「去过」合并后不应再保留重复的图例项");
   assert.match(html, /data-legend-item="dash"/, "南海断续线图例应可随地图模式切换显隐");
   const style = readFileSync(join(process.cwd(),
     "plugin/astrbot_plugin_world_journey/pages/config-center/style.css"), "utf8");
