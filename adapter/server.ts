@@ -9,7 +9,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import type { AddressInfo } from 'node:net';
 import type { RawBridge } from './bridge.ts';
 
-export interface ServerOptions {
+interface ServerOptions {
   readonly bridge: RawBridge;
   readonly token: string;
   readonly requireHeartbeat?: boolean;
@@ -19,7 +19,7 @@ export interface ServerOptions {
   readonly touchHeartbeat?: () => void;
 }
 
-export interface ServerHandle {
+interface ServerHandle {
   readonly server: Server;
   readonly port: number;
   close(): Promise<void>;

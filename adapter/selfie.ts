@@ -95,7 +95,7 @@ export interface SelfieOptions {
 }
 
 /** 生图接口的「请求形状兼容」开关；空镜重放与自拍共用同一组语义。 */
-export interface ImageCompatOptions {
+interface ImageCompatOptions {
   readonly noResponseFormat?: boolean;
   readonly noSize?: boolean;
 }
@@ -111,10 +111,10 @@ export interface ImageCompatOptions {
  * - `generation`：把参考图当字段塞进 `/images/generations`。
  * - `wan`：阿里百炼原生 `multimodal-generation`（`input.messages` 带 data URL）。
  */
-export type ImageShape = 'grok' | 'openai' | 'relay' | 'generation' | 'wan';
+type ImageShape = 'grok' | 'openai' | 'relay' | 'generation' | 'wan';
 
 /** 这个形状是谁定的 —— 日志要能说清「这是你选的，还是我们替你认的、凭什么认的」。 */
-export type ShapeSource = 'panel' | 'legacy' | 'model' | 'host' | 'default';
+type ShapeSource = 'panel' | 'legacy' | 'model' | 'host' | 'default';
 
 /** 解析形状要看的输入：显式钉住的值优先（`imageShape`，现在只能来自 extra_config），
  *  其次旧三件套（`selfie_mode` / `selfie_edit_json` / `selfie_image_field`），
@@ -160,7 +160,7 @@ const SHAPES: readonly ImageShape[] = ['grok', 'openai', 'relay', 'generation', 
  * 「TS 认定走 wan、Python 还按 openai 那档压图」这种两边都自洽、合起来必挂的状态。
  * `test/python/test_reference_cap.py` 守着这一点。
  */
-export const WAN_MODEL_PATTERN = '^(?:(wan\\d|wanx|wan-)[\\w.-]*image|qwen[-_.]?image)';
+const WAN_MODEL_PATTERN = '^(?:(wan\\d|wanx|wan-)[\\w.-]*image|qwen[-_.]?image)';
 
 const WAN_MODEL = new RegExp(WAN_MODEL_PATTERN, 'i');
 
@@ -250,7 +250,7 @@ export function describeShape(shape: ResolvedShape, model?: string): string {
 }
 
 /** 面板值是不是「让它去认」（空、auto、以及认不出的值都按 auto 处理）。 */
-export function shapeIsAuto(value: string | undefined): boolean {
+function shapeIsAuto(value: string | undefined): boolean {
   const raw = (value ?? '').trim().toLowerCase();
   return !raw || raw === 'auto' || !(SHAPES as readonly string[]).includes(raw);
 }
@@ -261,7 +261,7 @@ function supportsDualReference(shape: ImageShape, model: string): boolean {
 }
 
 /** 把画风限定在各自区域，不把上游或参考图的风格扩散到整张图。 */
-export function applyRegionalStyles(prompt: string, styles: PhotoProxyOptions['styles'], hasPerson: boolean): string {
+function applyRegionalStyles(prompt: string, styles: PhotoProxyOptions['styles'], hasPerson: boolean): string {
   if (!styles) return prompt;
   const background = normalizeStyle(styles.background);
   const character = hasPerson ? normalizeStyle(styles.character) : '';
@@ -373,7 +373,7 @@ const ASPECTS: ReadonlyArray<readonly [string, number]> = [
 ];
 
 /** 一个尺寸字符串在 Grok 上翻出来的参数；两个都可能缺（留空就都不发，交给服务商默认）。 */
-export interface GrokSize {
+interface GrokSize {
   readonly aspectRatio?: string;
   readonly resolution?: string;
 }
@@ -439,14 +439,14 @@ export function selfieTimeoutMs(seconds: number | undefined): number {
  * 单独一套而不是复用自拍模板：自拍模板里有 `{subject}` 和「画面里只有她一个人」，
  * 套到空镜上就把风景照画出了人 —— 而上游的空镜纪律恰恰是「画面里没有人物」。
  */
-export interface SceneTemplateOptions {
+interface SceneTemplateOptions {
   readonly enabled: boolean;
   readonly promptTemplate: string;
   readonly style?: string;
   readonly subject?: string;
 }
 
-export interface SelfieLogger {
+interface SelfieLogger {
   info(message: string): void;
   warn(message: string): void;
 }
@@ -487,7 +487,7 @@ export interface PhotoProxyOptions {
   readonly composeCompanionReference?: typeof composeCompanionReference;
 }
 
-export interface PhotoProxy {
+interface PhotoProxy {
   readonly uninstall: () => void;
   /** 装代理之前的 fetch —— 主动汇报自己发请求时用它，免得被自己的代理再拦一次。 */
   readonly fetch: typeof fetch;
@@ -553,7 +553,7 @@ const DEFAULT_GROK_PROMPT = [
 ].join('\n');
 
 /** 渲染提示词时要用到的最小配置（自拍和空镜共用一套规则）。 */
-export interface PromptRenderOptions {
+interface PromptRenderOptions {
   readonly subject: string;
   readonly promptTemplate: string;
   readonly style?: string;
@@ -563,7 +563,7 @@ export interface PromptRenderOptions {
 const EMPTY_STYLE_LINE = /^[^：:\n]*：\s*$/;
 
 /** `image_style` 里的 `none` 表示「一个字都别提风格」。 */
-export function normalizeStyle(style?: string): string {
+function normalizeStyle(style?: string): string {
   const raw = (style ?? '').trim();
   return raw.toLowerCase() === 'none' ? '' : raw;
 }
@@ -705,12 +705,12 @@ export const buildSelfiePrompt = renderImagePrompt;
 
 /** 空镜（没开自拍）时的默认模板。 */
 export const DEFAULT_SCENE_TEMPLATE = DEFAULT_SCENE_PROMPT;
-/** 出镜自拍时的默认模板；测试和跨语言一致性检查要用它。 */
+/** 出镜自拍时的默认模板；`test/fixtures/selfie-prompts.json` 会逐字守住它。 */
 export const DEFAULT_SELFIE_TEMPLATE = DEFAULT_PROMPT;
 /**
  * 形状为 `grok` 时的默认模板（编辑型提示词）。
  *
- * 和 `plugin/.../defaults.py` 的 `DEFAULT_GROK_PROMPT` 逐字一致，由测试守住。
+ * 与 `test/fixtures/selfie-prompts.json` 的 `grok` 逐字一致，由 `test/selfie.test.ts` 守住。
  */
 export const DEFAULT_GROK_TEMPLATE = DEFAULT_GROK_PROMPT;
 
@@ -720,7 +720,7 @@ export const DEFAULT_GROK_TEMPLATE = DEFAULT_GROK_PROMPT;
  * 它早就不生效了，但可能还躺在用户的 `selfie_prompt` / `image_prompt_template` 字段里
  * （插件的 `_normalize_image_prompt` 认的就是这份文本）。要判断「这串字到底是不是用户自己写的」，
  * 必须把它也算进去，否则升级过两轮的老用户会被当成「自定义过模板」，形状专属的默认永远轮不到。
- * 与 `plugin/.../defaults.py` 的 `LEGACY_SELFIE_PROMPT` 保持一致。
+ * 与 `test/fixtures/selfie-prompts.json` 的 `legacy` 逐字一致，由 `test/selfie.test.ts` 守住。
  */
 export const LEGACY_SELFIE_TEMPLATE = [
   '一张自拍照片：{subject}在画面里，手机前置镜头近距离自拍，脸和上半身清晰，眼睛看着镜头，表情自然。',
@@ -1027,50 +1027,6 @@ export function installSelfieProxy(
   return installPhotoProxy({ models: [], selfie: opts }, log, fetchImpl).uninstall;
 }
 
-/** 给主动汇报生成一张自拍，返回字节；不经过上游 photo 事件。 */
-export async function generateSelfieBytes(
-  prompt: string,
-  opts: SelfieOptions,
-  fetchImpl: typeof fetch = globalThis.fetch,
-  log: SelfieLogger = { info: () => {}, warn: () => {} },
-  clock?: string,
-  facts?: PortraitFacts,
-): Promise<{ bytes: Uint8Array; mime: string }> {
-  const models = modelListOf(opts.model);
-  const candidates = models.length ? models : ['gpt-image-1'];
-  // 形状按候选模型逐个认（面板留 auto 时）；参考图先按最宽的那个形状读，再逐次截断。
-  const shapeForModel = (model: string): ResolvedShape =>
-    resolveImageShape(shapeIsAuto(opts.shape) ? { ...opts, model } : opts);
-  const references = await loadSelfieReferences(
-    opts,
-    Math.max(...candidates.map((m) => referenceLimit(shapeForModel(m).shape))),
-    fetchImpl,
-  );
-  const timeoutMs = opts.timeoutMs ?? 120_000;
-  const failures: string[] = [];
-  let result: SelfieImage | null = null;
-  for (const model of candidates) {
-    try {
-      const attempt = shapeForModel(model);
-      result = await generateSelfieWithModel(
-        opts, attempt, model, {}, prompt, fetchImpl, log,
-        references.slice(0, referenceLimit(attempt.shape)), clock, undefined, false, facts,
-      );
-      break;
-    } catch (e) {
-      const why = errText(e);
-      failures.push(candidates.length > 1 ? `${model}：${why}` : why);
-      log.warn(`自拍模型 ${model} 失败：${why}`);
-    }
-  }
-  if (!result) {
-    throw new Error(candidates.length > 1
-      ? `自拍所有模型都失败了（${failures.join('；')}）`
-      : failures[0] ?? '自拍失败');
-  }
-  return await imageBytesOf(result, fetchImpl, timeoutMs);
-}
-
 /**
  * 把接口回来的图落成字节：`b64_json` 直接用，`url` 下载（外链是临时的，要快）。
  *
@@ -1098,7 +1054,7 @@ async function imageBytesOf(
 }
 
 /** 不带参考图出图（汇报配图在「自拍关着」时走这条）需要的配置。 */
-export interface SceneImageOptions {
+interface SceneImageOptions {
   readonly api: string;
   readonly key: string;
   /** 生图模型名列表，按顺序降级。 */
@@ -1119,8 +1075,8 @@ export interface SceneImageOptions {
  *
  * 为什么需要它：主动汇报配图以前**绑在自拍链路上**（`selfie_enabled` 关着就不配图），
  * 于是「不想每句话都塞一张她的自拍、但想配一张她眼前的景」这种很自然的用法做不到。
- * 配图从此不必自拍：开着自拍走 `generateSelfieBytes`，关着走这里 —— 同一套场景描述、
- * 同一个空镜模板（守住「画面里没有人物」）、同一套形状改写。
+ * 主动汇报配图统一走 `generateReportPhoto`；关着自拍时同样套用空镜模板
+ * （守住「画面里没有人物」）与形状改写。
  */
 export async function generateSceneImageBytes(
   originalPrompt: string,

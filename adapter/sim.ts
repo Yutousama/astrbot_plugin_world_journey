@@ -10,7 +10,7 @@ import { RawBridge } from './bridge.ts';
 import type { EventRecord } from './events.ts';
 import { pauseTimers, tick } from './compat/private.ts';
 
-export interface SimOptions {
+interface SimOptions {
   readonly dataDir: string;
   readonly days: number;
   readonly speed?: number;
@@ -25,7 +25,7 @@ export interface SimOptions {
   readonly promptPath?: string;
 }
 
-export interface SimReport {
+interface SimReport {
   readonly days: number;
   readonly speed: number;
   readonly seed: number;

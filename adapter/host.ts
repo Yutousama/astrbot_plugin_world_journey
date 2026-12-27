@@ -27,7 +27,7 @@ export const SILENT_LOGGER: Logger = {
   debug: () => {},
 };
 
-export interface LogOptions {
+interface LogOptions {
   readonly echo?: boolean;
   readonly verbose?: boolean;
 }
@@ -74,7 +74,7 @@ interface RawEvent {
   readonly blobs?: RawBlob[];
 }
 
-export interface RawHostOptions {
+interface RawHostOptions {
   readonly dataDir: string;
   readonly events: EventLog;
   readonly media: LocalMediaStore;

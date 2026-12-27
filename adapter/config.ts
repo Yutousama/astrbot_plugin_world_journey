@@ -8,11 +8,6 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { JourneyConfigSection } from './raw.ts';
 
-export interface EngineConfigFile {
-  readonly engine?: Partial<JourneyConfigSection>;
-  readonly wrapper?: { readonly offline?: boolean };
-}
-
 export interface LoadedEngineConfig {
   readonly cfg: JourneyConfigSection;
   readonly offline: boolean;
@@ -20,7 +15,7 @@ export interface LoadedEngineConfig {
   readonly notes: string[];
 }
 
-export function configPathFor(dataDir: string): string {
+function configPathFor(dataDir: string): string {
   return join(dataDir, 'engine-config.json');
 }
 

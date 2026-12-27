@@ -120,14 +120,14 @@ const CHAT_FOOTER = [
   '',
 ].join('\n');
 
-export interface PromptFile {
+interface PromptFile {
   readonly text: string;
   readonly path: string;
   readonly hadActionSection: boolean;
 }
 
 /** 找到 `ENV_PROMPT.md`。优先上游 `raw/`；回退到插件根/仓库根。 */
-export function findPromptFile(explicit?: string): string {
+function findPromptFile(explicit?: string): string {
   const here = dirname(fileURLToPath(import.meta.url));
   const rawEnv = process.env.JOURNEY_RAW_DIR?.trim();
   const candidates = [
@@ -177,7 +177,7 @@ export function sanitizePlatformText(text: string): string {
 
 const VAR_RE = /\{\{\s*([\w.]+)\s*\}\}/g;
 
-export interface RenderedPrompt {
+interface RenderedPrompt {
   readonly text: string;
   readonly missing: string[];
   readonly path: string;

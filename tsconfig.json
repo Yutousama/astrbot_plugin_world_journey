@@ -11,14 +11,11 @@
     "noEmit": true,
     "forceConsistentCasingInFileNames": true,
     "noUncheckedIndexedAccess": false,
-    "baseUrl": ".",
-    "paths": {
-      "cortico/*": ["./shim/cortico/*"]
-    }
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
   "include": [
     "adapter/**/*.ts",
-    "test/**/*.ts",
-    "shim/**/*.ts"
+    "test/**/*.ts"
   ]
 }

@@ -1008,22 +1008,13 @@ test('内置默认模板不算「用户自己写的」，否则形状专属的�
   assert.equal(isBuiltInTemplate('把{subject}画成水彩，背景：{scene}'), false);
 });
 
-test('默认模板在 TS 与 Python 两侧逐字一致（改一处必须改两处）', () => {
-  const py = readFileSync(
-    new URL('../plugin/astrbot_plugin_world_journey/defaults.py', import.meta.url),
-    'utf8',
-  );
-  const grab = (name: string): string => {
-    const block = new RegExp(`^${name} = \\(([\\s\\S]*?)^\\)`, 'm').exec(py);
-    assert.ok(block, `defaults.py 里找不到 ${name}`);
-    return (block[1]!.match(/"((?:[^"\\]|\\.)*)"/g) ?? [])
-      .map((part) => part.slice(1, -1))
-      .join('')
-      .replace(/\\n/g, '\n');
-  };
-  assert.equal(grab('DEFAULT_IMAGE_PROMPT'), DEFAULT_SELFIE_TEMPLATE);
-  assert.equal(grab('DEFAULT_GROK_PROMPT'), DEFAULT_GROK_TEMPLATE);
-  assert.equal(grab('LEGACY_SELFIE_PROMPT'), LEGACY_SELFIE_TEMPLATE);
+test('内置模板与测试基准逐字一致', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('./fixtures/selfie-prompts.json', import.meta.url), 'utf8'),
+  ) as { image: string; grok: string; legacy: string };
+  assert.equal(fixture.image, DEFAULT_SELFIE_TEMPLATE);
+  assert.equal(fixture.grok, DEFAULT_GROK_TEMPLATE);
+  assert.equal(fixture.legacy, LEGACY_SELFIE_TEMPLATE);
 });
 
 test('RawBridge：image_shape=grok 时参考图走 image 对象、正文来自上游', async () => {

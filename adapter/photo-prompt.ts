@@ -51,7 +51,7 @@ import { pathToFileURL } from 'node:url';
 import { rawRoot, type UiSnapshot } from './raw.ts';
 
 /** 上游 `PhotoScene` 的最小面：只声明套壳会填的字段。 */
-export interface PhotoSceneLike {
+interface PhotoSceneLike {
   readonly city: string;
   /** 1.6.x 起上游按 id 查视觉锚点 / 季节 / 太阳高度；只有地名时它会退化成「只拍城市」。 */
   readonly cityId?: string;
@@ -77,7 +77,7 @@ export interface SceneConfigOptions {
   readonly cast?: string;
 }
 
-export interface PhotoHelpers {
+interface PhotoHelpers {
   readonly photoPrompt: (scene: PhotoSceneLike) => string;
   readonly sceneSun?: (scene: PhotoSceneLike) => { readonly phase: string; readonly whiteNight: boolean; readonly overcast: boolean; readonly daylit?: boolean };
   readonly spotFromBeat: (what: string) => string;

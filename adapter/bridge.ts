@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import {
   loadRaw, rawRoot,
-  type JourneyConfigSection, type JourneyWorldType, type RawModule,
+  type JourneyConfigSection, type JourneyWorldType,
   type UiPhoto, type UiSnapshot,
 } from './raw.ts';
 import { ConfigWatcher, applyEngineConfig, loadEngineConfig, type LoadedEngineConfig } from './config.ts';
@@ -36,12 +36,12 @@ import {
 import { buildScenePrompt, loadPhotoHelpers, type SceneConfigOptions } from './photo-prompt.ts';
 import { authoredPhotoText, companionFromState, readCompanionState, record, text, type CompanionPhotoContext } from './companion-photo.ts';
 
-export interface ToolResult {
+interface ToolResult {
   readonly text: string;
   readonly isError?: boolean;
 }
 
-export interface BridgeResult {
+interface BridgeResult {
   readonly ok: boolean;
   readonly text?: string;
   readonly reason?: string;
@@ -49,7 +49,7 @@ export interface BridgeResult {
   readonly photo?: UiPhoto | null;
 }
 
-export interface RawBridgeOptions {
+interface RawBridgeOptions {
   readonly dataDir: string;
   readonly rawDir?: string;
   readonly configPath?: string;
@@ -126,7 +126,7 @@ const CROSS_CITY_CHARTER_WORD_RE = /(?:跨城)?包车|cross[\s_-]*city[\s_-]*cha
  * AstrBot 没有 Life / 鱼鱼出行，工具描述里不能留下引导模型调用它们的句子。
  * 只改展示给模型的 description，不改参数名、枚举值或上游 handler。
  */
-export function sanitizePlatformToolText(value: string): string {
+function sanitizePlatformToolText(value: string): string {
   return value
     .replace(/; when at home and Simulated Fish Life is active, use life_photo instead/g, '')
     .replace(/ \(syncs with Life outfit\)/g, '')
@@ -193,7 +193,6 @@ export class RawBridge {
   private readonly opts: RawBridgeOptions;
   private readonly photoContext = new AsyncLocalStorage<CompanionPhotoContext>();
   private photoEvents: PhotoEventTracker | null = null;
-  private raw: RawModule | null = null;
   private world: JourneyWorldType | null = null;
   private cfg: JourneyConfigSection | null = null;
   private rawDefaults: JourneyConfigSection | null = null;
@@ -235,7 +234,6 @@ export class RawBridge {
     const defaults = raw.JOURNEY_DEFAULTS();
     const loaded = loadEngineConfig(this.dataDir, this.configPath, defaults);
     if (this.opts.initialOverrides) Object.assign(loaded.cfg, this.opts.initialOverrides);
-    this.raw = raw;
     this.rawDefaults = defaults;
     this.cfg = loaded.cfg;
     this.watcher = new ConfigWatcher(this.configPath, defaults);
@@ -268,7 +266,6 @@ export class RawBridge {
     const world = this.world;
     this.photoEvents = null;
     this.world = null;
-    this.raw = null;
     this.cfg = null;
     this.rawDefaults = null;
     this.watcher = null;

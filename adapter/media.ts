@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 
-export interface PhotoInput {
+interface PhotoInput {
   readonly bytes: Uint8Array;
   readonly mime: string;
   readonly name: string;

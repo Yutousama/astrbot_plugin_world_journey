@@ -22,11 +22,8 @@ export interface UiPhoto {
   readonly title?: string;
   readonly [key: string]: unknown;
 }
-/** 路线项：原样透传。 */
-export type UiLeg = Record<string, unknown>;
-export type UiTimelineItem = Record<string, unknown>;
 /** 上游 2.15.10 起的「共同行程」意向（只读展示；增删走 now 面板方法）。 */
-export interface UiOwnerPlan {
+interface UiOwnerPlan {
   readonly id: string;
   readonly cityName: string;
   readonly days: number;
@@ -48,7 +45,7 @@ export interface UiSnapshot {
   readonly [key: string]: unknown;
 }
 
-export interface RawModule {
+interface RawModule {
   readonly JourneyWorld: new (opts: {
     cfg: JourneyConfigSection;
     dataDir: string;

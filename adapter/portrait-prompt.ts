@@ -7,7 +7,7 @@ export interface PortraitFacts {
 }
 
 // 只剔除沿用/锁定衣服的指令，不删「穿红外套」等本次明确指定的衣着，也不损伤同句的身份约束。
-export function withoutFixedWardrobe(prompt: string): string {
+function withoutFixedWardrobe(prompt: string): string {
   const garment = '(?:衣服|服装|穿着|着装|衣着|衣物|造型穿搭|穿搭|服饰)';
   const keep = '(?:保持|保留|沿用|照搬|照抄|复刻|维持|锁定)';
   return prompt
@@ -19,7 +19,7 @@ export function withoutFixedWardrobe(prompt: string): string {
     .replace(/(^|\n)[，、,；;。 ]+/g, '$1').trim();
 }
 
-export function dressForTemperature(temp: number): string {
+function dressForTemperature(temp: number): string {
   if (temp <= 2) return '厚羽绒服或厚棉服，配保暖内搭';
   if (temp <= 10) return '保暖外套或大衣，搭配毛衣或其他保暖内搭';
   if (temp <= 17) return '长袖叠穿，搭配薄外套或针织衫';

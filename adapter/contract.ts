@@ -41,7 +41,7 @@ export const REQUIRED_TOOL_NAMES = [
   'journey_draw_to',
 ] as const;
 
-export const REQUIRED_PROMPT_VARS = [
+const REQUIRED_PROMPT_VARS = [
   'journey.version',
   'journey.status',
   'journey.now',
@@ -88,7 +88,7 @@ export function assertPromptVars(vars: Record<string, string>): void {
   }
 }
 
-export interface UpstreamInfo {
+interface UpstreamInfo {
   readonly version: string;
   readonly sha256?: string;
   readonly builtAt?: string;

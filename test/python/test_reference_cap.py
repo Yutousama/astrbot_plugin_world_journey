@@ -81,7 +81,7 @@ class TestPatternParityWithTs(unittest.TestCase):
 
     def test_ts_literal_matches_python(self) -> None:
         ts = (ROOT / "adapter" / "selfie.ts").read_text(encoding="utf-8")
-        m = re.search(r"^export const WAN_MODEL_PATTERN = '([^']+)';", ts, re.MULTILINE)
+        m = re.search(r"^const WAN_MODEL_PATTERN = '([^']+)';", ts, re.MULTILINE)
         self.assertIsNotNone(m, "读不到 adapter/selfie.ts 的 WAN_MODEL_PATTERN（写法变了？同步改这条测试）")
         # TS 用普通字符串，反斜杠要写两遍；还原后应与 Python 的字面量完全相同。
         ts_pattern = m.group(1).replace("\\\\", "\\")
@@ -89,7 +89,7 @@ class TestPatternParityWithTs(unittest.TestCase):
 
     def test_both_sides_classify_the_same_names(self) -> None:
         ts = (ROOT / "adapter" / "selfie.ts").read_text(encoding="utf-8")
-        m = re.search(r"^export const WAN_MODEL_PATTERN = '([^']+)';", ts, re.MULTILINE)
+        m = re.search(r"^const WAN_MODEL_PATTERN = '([^']+)';", ts, re.MULTILINE)
         assert m is not None
         ts_re = re.compile(m.group(1).replace("\\\\", "\\"), re.IGNORECASE)
         for name in WAN_NAMES:
