@@ -1,6 +1,7 @@
 """AstrBot 配置 → 上游 2.23.2 字段的映射与旧发车开关迁移。"""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -105,6 +106,23 @@ class ConfigAdaptationTests(unittest.TestCase):
         })["engine"]
         self.assertIs(engine["imageEnabled"], False)
         self.assertEqual(engine["imagePromptSource"], "center")
+
+    def test_hub_url_defaults_to_public_hub_but_explicit_blank_stays_blank(self) -> None:
+        public_hub = "https://hub.cooppetsjourney.top"
+        self.assertEqual(build_engine_config({})["engine"]["hubUrl"], public_hub)
+        self.assertEqual(build_engine_config({"hub_url": ""})["engine"]["hubUrl"], "")
+        self.assertEqual(
+            build_engine_config({"hub_url": "https://hub.example.com"})["engine"]["hubUrl"],
+            "https://hub.example.com",
+        )
+        self.assertEqual(
+            build_engine_config({"extra_config": {"hubUrl": "https://hub.example.com"}})["engine"]["hubUrl"],
+            "https://hub.example.com",
+        )
+        schema_path = ROOT / "plugin" / "astrbot_plugin_world_journey" / "_conf_schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        self.assertEqual(schema["hub_url"]["default"], public_hub)
+        self.assertIn(public_hub, schema["hub_url"]["hint"])
 
 
 if __name__ == "__main__":

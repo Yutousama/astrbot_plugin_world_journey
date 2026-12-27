@@ -193,7 +193,8 @@ sidecar 按可用性选三档加载器：已下载的完整转译器（tsx/esbui
 - 上游私有 `tick` 只用于模拟；上游改了它只影响模拟，不影响插件运行。
 - 运行时更新只更新**上游源码**；本套壳/Python 代码仍随插件版本更新。
 - **上游 2.23.0 起自带更新检查与播报**：sidecar 启动时会查一次更新清单——配置了 Hub 走
-  `<hubUrl>/v1/releases`；`hubUrl` 和 `meetUrl` 都留空时也会回退公共 Hub 的 `/v1/releases`（只读、不带身份），
+  `<hubUrl>/v1/releases`；`hub_url` 在 AstrBot 侧默认公共 Hub `https://hub.cooppetsjourney.top`（显式留空则不接入）；
+  `hubUrl` 和 `meetUrl` 都留空时也会回退公共 Hub 的 `/v1/releases`（只读、不带身份），
   失败静默再问 npm `dist-tags`；之后每 3 小时一次，结果缓存在 `engine/version-check.json`。
   `updateNoticeEnabled` 默认开；套壳把 `pushDeferred` 只接到更新播报这一条（立即渲染入队，不启用上游的
   beat/road 延迟队列），`journey.update` 只记进「最近汇报」，下次聊天时由模型转告，不直接发到会话、不配图。
@@ -205,16 +206,17 @@ sidecar 按可用性选三档加载器：已下载的完整转译器（tsx/esbui
   `journey.mailtrip`。外部 `imagePromptSource=center` 同样不接，保持 `builtin`。
 - **新增配置**：`depart_mode`、`return_home_mode`、`wait_mode`、`spot_scheduling_mode`、`weekday_spot_mode`、
   `willingness_*`/旅费分档、5 个作息时间、`image_enabled`、`offline_backfill_photo`、`update_notice_enabled`、
-  `hub_url` 与新的 `auto_accept_invites`。旧 `ask_before_depart=true` 会自动迁到 `depart_mode=ask_user`；
+  `hub_url`（默认 `https://hub.cooppetsjourney.top`）与新的 `auto_accept_invites`。旧 `ask_before_depart=true` 会自动迁到 `depart_mode=ask_user`；
   老的 `/journey_photo <文本>` 识别不了题材时改传上游 `prompt`（旧 raw 回退 `describe`）。
 - **`pet_decide` 交给 LLM 自行发车**：在家/异地休整期满的 `journey.stay` → `depart-reminder-*` 由事件泵接管，
   不再把上游那句「想去哪儿跟我说一声」原样发给主人；LLM 在只含 `journey_now`、`journey_go_to`、
   `journey_return_home`、`journey_stay` 的受限工具集里自己决定，想走必须实际调用 `journey_go_to`，
   想留就直接留下，工具处理完后用自己的口吻通知主人。成功后按事件 key 跨重启去重；LLM 失败只记日志，
   不发旧提醒。需要打开【主动消息】；`ask_user`、`auto` 的行为不变。
-- **配了 `meet_url` 才有对外上报**：位置心跳（20 分钟）、到站写足迹（1.8.0）、路标（`/journey_signpost`）、
-  名片/同行卡（1.6.x）。可见内容是宠物名/城市/时段（24 小时过期）与你自己留下的那句话；
-  留空则一条都不发。1.7.1 起上游不再随包提供自建服务端，只能填公共池或留空。
+- **配了 Hub 总服或 `meet_url` 才有对外上报**：`hub_url` 默认公共总服 `https://hub.cooppetsjourney.top`（显式留空才不默认接入）；
+  位置心跳（20 分钟）、到站写足迹（1.8.0）、路标（`/journey_signpost`）、名片/同行卡（1.6.x）。
+  可见内容是宠物名/城市/时段（24 小时过期）与你自己留下的那句话；两项都留空则一条都不发。
+  1.7.1 起上游不再随包提供自建服务端，只能填公共 Hub/旧公共池或留空。
 - **那个「宠物名」由套壳注入**：上游没有配置项，只在构造引擎时读宿主的 `botName`
   （Coopani 那边是桌宠的名字）。以前套壳写死 `astrbot`，所有 AstrBot 用户在公共池里互相撞名；
   现在走插件配置 `pet_name` → `adapter/cli.ts --bot-name` → `RawBridgeOptions.botName`，
