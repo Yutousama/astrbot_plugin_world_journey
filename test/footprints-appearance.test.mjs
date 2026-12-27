@@ -121,19 +121,20 @@ test("左下角图例颜色与实际地图的当前 / 出发地 / 路线颜色�
       : ".footprints-stage {");
     const tile = FOOTPRINTS_MAP_PALETTE[theme];
     const globe = GLOBE_PALETTE[theme];
-    // 「去过」使用半透明填充叠加在实际底图之后的可见色，而不是未叠加的调色板 fill 值。
-    assert.ok(sameColor(vars["fp-visited"], theme === "light" ? "#a3d7ee" : "#72b38f"),
-      `${theme} 图例「去过」应使用本地地球省州高亮的实际可见色`);
+    // 「去过」改用奶白色，和浅蓝 / 浅绿的点亮区域、橙色当前点、青蓝色出发地都能区分。
+    assert.ok(sameColor(vars["fp-visited"], theme === "light" ? "#fff7ee" : "#fff3e5"),
+      `${theme} 图例「去过」应为奶白色（深色主题用稍暖的奶白变体）`);
+    assert.notEqual(vars["fp-visited"], theme === "light" ? "#a3d7ee" : "#72b38f",
+      "「去过」不应再取与点亮区域过于接近的浅蓝 / 浅绿");
     const tileVars = stageVariables(theme === "dark"
       ? '[data-theme="dark"] .footprints-stage[data-map-mode="tile"] {'
       : '.footprints-stage[data-map-mode="tile"] {');
-    assert.ok(sameColor(tileVars["fp-visited"], theme === "light" ? "#b6e3d9" : "#435f4e"),
-      `${theme} 瓦片地图图例「去过」应使用地块叠加后的实际可见色`);
+    assert.equal(tileVars["fp-visited"], undefined, "瓦片地图的「去过」圆点也使用同一种奶白色");
     assert.ok(sameColor(vars["fp-current"], tile.route), `${theme} 图例「当前」应使用路线 / 当前站点的橙色`);
     assert.ok(sameColor(vars["fp-current"], globe.route), `${theme} 3D 地球的当前站点和路线也应与图例一致`);
     assert.ok(sameColor(vars["fp-home"], tile.home), `${theme} 图例「出发地」应使用实际 home 色`);
     assert.ok(sameColor(vars["fp-home"], globe.selected), `${theme} 3D 地球的出发地也应与图例一致`);
-    // 普通到访城市圆点与「去过」区域是同一语义、同一种颜色；不再单列「到访城市」，避免图例重复。
+    // 普通到访城市圆点与「去过」图例共用奶白色；不再单列「到访城市」，避免图例重复。
     assert.ok(sameColor(vars["fp-visited"], globe.city), `${theme} 3D 地球的普通到访城市圆点应与「去过」同色`);
     assert.ok(sameColor(vars["fp-visited-line"], globe.visitedLine), `${theme} 圆点描边应与实际边线同色系`);
     assert.ok(sameColor(tileVars["fp-visited-line"], tile.visitedLine), `${theme} 瓦片地图圆点描边应与实际边线同色系`);
