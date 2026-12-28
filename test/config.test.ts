@@ -176,5 +176,5 @@ test('2.23.2 适配新增的旅程/生图/作息配置都接到表单，第三�
   const autoInvite = schema.auto_accept_invites as { type?: string; default?: unknown };
   assert.equal(autoInvite.type, 'bool');
   assert.equal(autoInvite.default, true);
-  assert.equal((schema.spot_scheduling_mode as { default?: unknown }).default, 'auto');
+  assert.equal((schema.spot_scheduling_mode as { default?: unknown }).default, 'free');
 });
