@@ -107,6 +107,13 @@ class ConfigAdaptationTests(unittest.TestCase):
         self.assertIs(engine["imageEnabled"], False)
         self.assertEqual(engine["imagePromptSource"], "center")
 
+    def test_missing_spot_scheduling_mode_defaults_to_auto(self) -> None:
+        self.assertEqual(build_engine_config({})["engine"]["spotSchedulingMode"], "auto")
+        self.assertEqual(
+            build_engine_config({"spot_scheduling_mode": "free"})["engine"]["spotSchedulingMode"],
+            "free",
+        )
+
     def test_hub_url_defaults_to_public_hub_but_explicit_blank_stays_blank(self) -> None:
         public_hub = "https://hub.cooppetsjourney.top"
         self.assertEqual(build_engine_config({})["engine"]["hubUrl"], public_hub)

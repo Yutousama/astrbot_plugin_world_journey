@@ -194,6 +194,22 @@ class EventPumpImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state["last_seq"], 10)
         self.assertEqual(seen, [("depart-reminder-2026-12-27", "session")])
 
+    async def test_event_handler_can_take_over_spot_scheduling_reminder(self):
+        seen = []
+        handler = AsyncMock(return_value=True)
+        self.pump.event_handler = handler
+        self.pump.on_delivered = lambda event, target: seen.append((event.get("key"), target))
+        event = report(
+            type="journey.beat", key="spot-remind-2026-12-28-afternoon-xiamen",
+            text='2026-12-28 下午还空着。本城开放候选：南普陀、环岛路。想去哪一处，用 journey_set_slot 排进下午。',
+        )
+        await self.pump._send_event(event)
+        handler.assert_awaited_once_with(event, "session")
+        # 内部候选提醒不再原样发给主人，也不触发起图。
+        self.deliver.assert_not_awaited()
+        self.factory.assert_not_awaited()
+        self.assertEqual(seen, [("spot-remind-2026-12-28-afternoon-xiamen", "session")])
+
     async def test_event_handler_returning_false_keeps_normal_delivery(self):
         handler = AsyncMock(return_value=False)
         self.pump.event_handler = handler
